@@ -1,0 +1,17 @@
+.git
+.gitignore
+web-hmi/node_modules
+web-hmi/dist
+backend/.venv
+backend/venv
+backend/__pycache__
+backend/*.db
+backend/*.sqlite*
+backend/*.log
+backend/*.exe
+backend/.env
+backend/static
+firmware/.pio
+firmware/include/secrets.h
+.env
+*.tar.gz

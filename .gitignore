@@ -1,0 +1,36 @@
+# Python & VPS Backend
+backend/.venv/
+backend/venv/
+backend/__pycache__/
+**/__pycache__/
+*.pyc
+*.db
+*.sqlite*
+*.log
+*.exe
+backend/static/
+
+# Environment & Secrets (NEVER commit real tokens/passwords)
+.env
+.env.*
+!.env.example
+backend/.env
+firmware/include/secrets.h
+
+# Node / Web HMI
+web-hmi/node_modules/
+web-hmi/dist/
+node_modules/
+
+# PlatformIO Firmware
+firmware/.pio/
+.pio/
+
+# Exported Docker archives
+*.tar
+*.tar.gz
+*.tgz
+
+# OS metadata
+.DS_Store
+Thumbs.db
