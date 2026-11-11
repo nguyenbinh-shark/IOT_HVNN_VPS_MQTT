@@ -1,0 +1,157 @@
+HỆ THỐNG TƯỚI TỰ ĐỘNG 3 HÀNG CÀ CHUA
+Mô tả yêu cầu, sơ đồ hệ thống, chức năng và danh sách linh kiện · 10/11/2026
+1. Mô tả yêu cầu
+Hệ thống tưới tự động cho 3 hàng cà chua (mỗi hàng 4 chậu, tổng 12 chậu). Mỗi hàng dùng một phương pháp tưới khác nhau để so sánh lượng nước tiêu thụ và hiệu quả phát triển của cây.
+Hàng
+Phương pháp tưới
+Cảm biến
+Cơ cấu chấp hành
+Hàng 1
+Hẹn giờ: mở van trong một khoảng thời gian cố định (ví dụ vài giây) theo lịch
+1 cảm biến lưu lượng
+1 van điện
+Hàng 2
+Theo độ ẩm đất: tưới dựa trên độ ẩm trung bình của chậu 1 và chậu 3
+2 cảm biến độ ẩm đất (chậu 1, 3) + 1 cảm biến lưu lượng
+1 van điều tiết đầu vào hàng
+Hàng 3
+Theo độ ẩm đất, nhiệt độ và độ ẩm không khí
+2 cảm biến độ ẩm đất (chậu 1, 3) + 1 cảm biến nhiệt độ/độ ẩm không khí + 1 cảm biến lưu lượng
+1 van điều tiết đầu vào hàng
+Yêu cầu chung:
+Nước cấp từ một nguồn chung (bồn + bơm), chia thành 3 nhánh; mỗi nhánh có van và cảm biến lưu lượng riêng để đo lượng nước cấp cho từng hàng.
+Một bộ điều khiển trung tâm đọc toàn bộ cảm biến và điều khiển các van điện.
+Bộ điều khiển kết nối internet qua mạng 4G bằng SIM data. Việc hiển thị dữ liệu và điều khiển từ xa (đổi thông số, tưới thủ công) thực hiện qua một webapp.
+Nguồn cấp là điện lưới 220 V AC; một mạch hạ áp chuyển thành 12 V DC cho bơm, van và 5 V cho bộ điều khiển.
+Khi mất tín hiệu mạng, hệ thống vẫn tự động chạy theo bộ thông số đã lưu (chế độ mặc định); chỉ không thay đổi được thông số từ xa.
+2. Sơ đồ hệ thống
+Hình 1. Sơ đồ thủy lực và điều khiển (3 hàng × 4 chậu)
+Nước từ một bồn chung đi qua bơm, chia 3 nhánh; mỗi nhánh có van điện và cảm biến lưu lượng riêng rồi tới 4 chậu bằng ống PE16 và đầu nhỏ giọt. Bộ điều khiển ESP32 đọc mọi cảm biến, đóng/mở van và bơm, và trao đổi dữ liệu với webapp qua mạng 4G. Nguồn 220 V AC được hạ áp xuống 12 V cho bơm, van và 5 V cho bộ điều khiển.
+3. Danh sách chức năng
+Toàn bộ vòng điều khiển chạy trên ESP32; webapp chỉ để giám sát và gửi thông số xuống.
+Điều khiển tưới
+Hàng 1 – hẹn giờ: tưới theo lịch (ví dụ 6h và 17h), mở van N giây hoặc cấp đủ V lít đo bằng cảm biến lưu lượng.
+Hàng 2 – theo độ ẩm: tính H = (S1 + S3)/2; mở van khi H dưới ngưỡng dưới, đóng khi H vượt ngưỡng trên hoặc đã cấp đủ thể tích tối đa; có khoảng nghỉ tối thiểu giữa 2 lần tưới để nước kịp thấm.
+Hàng 3 – đa cảm biến: như hàng 2, nhưng ngưỡng và lượng nước được hiệu chỉnh theo nhiệt độ và độ ẩm không khí (ví dụ theo VPD: nóng, khô thì tăng; mát, ẩm thì giảm).
+Định lượng theo thể tích: mọi lần tưới đều đếm xung cảm biến lưu lượng và đóng van khi đủ lượng đặt.
+Điều khiển bơm: bơm chỉ chạy khi có ít nhất một van mở.
+Giám sát và ghi dữ liệu
+Đọc cảm biến định kỳ (ví dụ mỗi 1 phút): 4 độ ẩm đất, nhiệt độ, độ ẩm không khí, 3 lưu lượng.
+Cộng dồn lượng nước theo từng hàng, theo ngày – cơ sở để so sánh 3 phương pháp.
+Ghi nhật ký sự kiện tưới (giờ, hàng, thể tích, lý do).
+Kết nối và điều khiển từ xa
+Gửi dữ liệu qua 4G (giao thức MQTT) lên server của webapp; nhận lệnh và thông số mới theo chiều ngược lại.
+Webapp: biểu đồ cảm biến, trạng thái van, tổng nước theo hàng.
+Thay đổi thông số từ xa: lịch và thời gian mở van hàng 1, ngưỡng ẩm hàng 2, 3, hệ số nhiệt độ/độ ẩm hàng 3, thể tích tối đa.
+Tưới thủ công từ xa (bật/tắt từng van).
+Chế độ offline
+Thông số lưu trong flash (NVS) của ESP32; mất mạng vẫn chạy theo bộ thông số gần nhất.
+Đồng hồ thời gian thực DS3231 giữ giờ cho lịch tưới hàng 1.
+Dữ liệu trong lúc mất mạng được lưu đệm và đẩy lên khi có mạng lại; tự kết nối lại.
+An toàn
+Giới hạn thời gian mở van tối đa (chống ngập khi cảm biến hỏng).
+Phát hiện lỗi: van mở mà không có lưu lượng (tắc ống, hết nước), van đóng mà vẫn có lưu lượng (rò van), cảm biến đọc giá trị bất thường – gửi cảnh báo lên webapp.
+Bảo vệ bơm chạy khô (cảm biến mực nước bồn, tuỳ chọn).
+Watchdog tự khởi động lại khi treo; mọi van về trạng thái đóng khi khởi động.
+4. Danh sách linh kiện cần mua
+Tổng chi phí ước tính khoảng 2,5–3,5 triệu đồng (chưa gồm server webapp). Giá là tham khảo gần đúng, chưa đối chiếu trực tiếp trên Shopee.
+Nhóm
+Linh kiện
+SL
+Từ khoá Shopee
+Giá tham khảo (VNĐ)
+Điều khiển + kết nối
+Board ESP32 tích hợp 4G LilyGO T-A7670 (hoặc ESP32 DevKit + module 4G A7670C rời)
+1
+LilyGO T-A7670 / module A7670C
+700k–1,3tr (rời: 450–650k)
+Điều khiển + kết nối
+SIM data 4G gói tháng + anten LTE
+1
+sim 4G data tháng
+50–100k/tháng
+Điều khiển + kết nối
+Module RTC DS3231
+1
+DS3231 module
+30–50k
+Cơ cấu chấp hành
+Van điện từ 12V thường đóng, ren 21 (1/2")
+3
+van điện từ 12V 1/2 thường đóng
+60–120k/cái
+Cơ cấu chấp hành
+Bơm màng 12V có rơ le áp tự ngắt
+1
+bơm màng 12V 60W tự ngắt
+200–350k
+Cơ cấu chấp hành
+Module relay 4 kênh 12V có opto (3 van + 1 bơm)
+1
+module relay 4 kênh 12V opto
+40–60k
+Cảm biến
+Cảm biến độ ẩm đất điện dung v1.2
+4 (+1 dự phòng)
+cảm biến độ ẩm đất điện dung v1.2
+25–40k/cái
+Cảm biến
+Cảm biến lưu lượng YF-S201 (1/2")
+3
+cảm biến lưu lượng YF-S201
+50–80k/cái
+Cảm biến
+Cảm biến nhiệt độ, độ ẩm không khí SHT31 (có vỏ che)
+1
+SHT31 module
+60–120k
+Cảm biến
+Cảm biến mực nước phao (tuỳ chọn, chống bơm chạy khô)
+1
+công tắc phao mực nước
+20–40k
+Nguồn
+Mạch hạ áp chính: nguồn tổ ong 220V AC → 12V DC 5A
+1
+nguồn tổ ong 12V 5A
+120–180k
+Nguồn
+Mạch hạ áp buck 3A (12V→5V cho ESP32; 12V→4V nếu dùng module 4G rời)
+2
+LM2596 / buck 3A
+15–30k/cái
+Nguồn
+Tụ 1000µF, diode 1N4007, điện trở phân áp
+1 bộ
+tụ hóa 1000uF, 1N4007
+20–30k
+Thủy lực
+Ống PE16, khởi thủy, tê, nút bịt, đầu nhỏ giọt (12 chậu)
+1 bộ
+bộ tưới nhỏ giọt PE16
+150–300k
+Thủy lực
+Chuyển ren 21 sang ống PE16, băng tan
+1 bộ
+nối ren 21 ra PE16
+30–60k
+Thủy lực
+Bồn chứa nước (hoặc cấp từ vòi)
+1
+thùng nhựa 60–100L
+100–200k
+Lắp đặt
+Hộp kỹ thuật IP65, aptomat 1P 6A (hoặc cầu chì), dây nguồn 220V có nối đất, cầu đấu, dây tín hiệu chống nước, ống ruột gà
+1 bộ
+hộp điện chống nước IP65
+150–250k
+Webapp cần một server: tự host trên VPS (khoảng 100–150k/tháng) hoặc máy tính ở lab, chạy MQTT broker (Mosquitto) + backend + giao diện web; hoặc dùng broker miễn phí (HiveMQ Cloud) kèm trang web tĩnh.
+5. Lưu ý lắp đặt và giả định
+Phần 220 V (aptomat, nguồn tổ ong) đặt trong ngăn riêng của hộp IP65, có nối đất; dây 220 V đi tách khỏi dây tín hiệu và ống nước. Nên cấp nguồn qua ổ có chống giật (RCD/ELCB) vì hệ thống lắp cạnh nước.
+Cảm biến độ ẩm đất nối vào chân ADC1 (GPIO32–39) của ESP32.
+YF-S201 xuất xung 5V: cần cầu phân áp hoặc mạch chuyển mức trước khi vào ESP32; nối vào chân có ngắt.
+Module 4G hút đỉnh khoảng 2A khi phát sóng: dùng nguồn riêng 3,8–4,2V, tụ 1000µF sát module; không lấy từ chân 3,3V của ESP32. Chọn bản C/CE hoặc E (băng B1/B3/B8), tránh module 2G SIM800L.
+Dùng cảm biến độ ẩm loại điện dung, phủ keo/silicone phần mạch phía trên; cắm cùng độ sâu và cùng khoảng cách tới gốc ở các chậu để so sánh được; hiệu chuẩn điểm khô (đất khô) và ướt (đất bão hòa) cho từng cảm biến.
+Đặt SHT31 trong vỏ che mưa nắng, thông gió, cao ngang tán cây.
+Van điện từ loại có màng thường cần áp tối thiểu để đóng kín: nếu áp bơm thấp, chọn loại tác động trực tiếp (0 bar). Lắp lưới lọc ở đầu hút bơm để không tắc đầu nhỏ giọt.
+Giả định: mỗi hàng có 1 cảm biến lưu lượng riêng (tổng 3); hàng 3 đặt cảm biến độ ẩm đất ở chậu 1 và 3 giống hàng 2; "van điều tiết" được thực hiện bằng van điện từ đóng/mở kết hợp định lượng theo lưu lượng thay vì van tỷ lệ.
