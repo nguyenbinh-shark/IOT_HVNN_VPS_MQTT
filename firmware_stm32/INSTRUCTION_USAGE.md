@@ -220,31 +220,26 @@ sequenceDiagram
     end
 ```
 
-#### Detailed Multi-Topic Specification
+#### Detailed Multi-Topic Specification (README_FIRMWARE_MQTT.md)
 
 | Topic Pattern | Direction | Purpose | Example Payload |
 |---|---|---|---|
-| `irrigation/{device_id}/control` | **Downlink** (Cloud $\to$ MCU) | Control 4 relays for motor pump and valves. | `{"pump": 1, "valve1": 1, "valve2": 0, "valve3": 0}` |
-| `irrigation/{device_id}/ack` | **Uplink** (MCU $\to$ Cloud) | Immediate execution feedback & safety interlock alert. | `{"status":"ok","pump":1,"valve1":1,"valve2":0,"valve3":0,"open_valves":1}` |
-| `irrigation/{device_id}/sensors` | **Uplink** (MCU $\to$ Cloud) | Real-time sensor & state sync for WebSocket clients. | `{"device_id":"node_01","sensors":[1820,2045,1790,1950],"pump":1,"valve1":1,"valve2":0,"valve3":0,"rssi_dbm":-65}` |
-| `irrigation/{device_id}/sync_req` | **Downlink** (Cloud $\to$ MCU) | Force immediate sensor telemetry sync. | `{"action": "sync"}` |
+| `iot/devices/{device_id}/data` | **Uplink** (MCU $\to$ Cloud) | Real-time sensor & state sync for Web HMI / Backend (QoS 1, retain: false). | `{"device_id":"stm32_hvnn_test_01","seq":105,"recorded_at":"2026-11-13T08:00:00+07:00","soil_pct":[42.5,44.0,46.2,48.1],"temp_c":29.4,"rh_pct":71.0,"vpd_kpa":1.22,"tank_ok":true,"pump_on":false,"control_mode":"manual","rssi_dbm":-69,"rtc_time":"08:00:00","rows":[{"id":1,"valve":false,"daily_l":1.20,"flow_lpm":0.0,"mode":"idle"},...]}` |
+| `iot/devices/{device_id}/command` | **Downlink** (Cloud $\to$ MCU) | Remote commands for valves, pump, mode, estop, rtc (QoS 1). | `{"action":"start","row":1}` / `{"action":"pump_on"}` / `{"action":"estop"}` |
+| `iot/devices/{device_id}/config` | **Downlink** (Cloud $\to$ MCU) | Operational threshold configurations (QoS 1, retain: true). | `{"scheduleHour":[6,17],"low":[35,38],"high":[55,58],"targetL":[2.0,2.0,2.0],...}` |
+| `iot/devices/{device_id}/status` | **Uplink** (MCU $\to$ Cloud) | Connection status & LWT (QoS 1, retain: true). | `online` (on connect) / `offline` (LWT / on disconnect) |
+| `iot/devices/{device_id}/events` | **Uplink** (MCU $\to$ Cloud) | Operational event & safety alerts (QoS 1, retain: false). | `{"device_id":"stm32_hvnn_test_01","recorded_at":"2026-11-13T08:05:00+07:00","row":2,"type":"ERROR_NO_FLOW","liters":0.0,"detail":{"reason":"Van B dang mo..."}}` |
 
-#### Multi-Topic Router Implementation in [`Core/Src/main.c`](file:///D:/Project_VSCode/IoT_Irrigation/firmware/Core/Src/main.c)
+#### Multi-Topic Router Implementation in [`Core/Src/main.c`](file:///D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/main.c)
 
-The callback [`on_mqtt_message_received()`](file:///D:/Project_VSCode/IoT_Irrigation/firmware/Core/Src/main.c#L104-L135) inspects the `topic` string to route incoming packets dynamically:
+The callback `on_mqtt_message_received()` inspects the `topic` string to route incoming packets dynamically:
 
 ```c
-#define DEVICE_ID                 "node_01"
-#define MQTT_TOPIC_CONTROL        "irrigation/" DEVICE_ID "/control"   /* 1. Downlink: Relay control */
-#define MQTT_TOPIC_ACTION_ACK     "irrigation/" DEVICE_ID "/ack"       /* 2. Uplink: Action ACK */
-#define MQTT_TOPIC_SENSOR_SYNC    "irrigation/" DEVICE_ID "/sensors"   /* 3. Uplink: Sensor sync for WS */
-#define MQTT_TOPIC_SYNC_REQ       "irrigation/" DEVICE_ID "/sync_req"  /* 4. Downlink: Force sync */
-
 static void on_mqtt_message_received(const char *topic, const uint8_t *payload, uint16_t len)
 {
     ec600n_log("[APP] MQTT Recv on topic '%s': %.*s\r\n", topic, len, payload);
 
-    char json_buf[160] = {0};
+    char json_buf[512] = {0};
     if (len < sizeof(json_buf)) {
         memcpy(json_buf, payload, len);
         json_buf[len] = '\0';
@@ -252,19 +247,23 @@ static void on_mqtt_message_received(const char *topic, const uint8_t *payload, 
         return;
     }
 
-    /* ROUTE 1: Actuator Control for 4 relays (Motor Water Pump PB4 + Solenoid Valves PB5, PB8, PB9) */
-    if (strcmp(topic, MQTT_TOPIC_CONTROL) == 0 || strstr(topic, "control") != NULL) {
-        char action_ack[160] = {0};
-        /* Process payload through Safety Interlock */
-        irrigation_process_rest_payload(json_buf, action_ack, sizeof(action_ack));
-
-        /* ROUTE 2: Immediately send back the action confirmation to the backend */
-        ec600n_mqtt_publish(&ec600n, MQTT_TOPIC_ACTION_ACK, action_ack, 1, 0);
-        ec600n_log("[APP] Action result sent back to '%s': %s\r\n", MQTT_TOPIC_ACTION_ACK, action_ack);
+    /* ROUTE 1: Topic /command (Downlink: Remote commands from Web HMI / Backend) */
+    if (strstr(topic, "/command") != NULL || strstr(topic, "command") != NULL) {
+        irrigation_event_info_t ev;
+        if (irrigation_handle_command(json_buf, &ev)) {
+            if (ev.type[0] != '\0') {
+                char event_buf[256];
+                uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), &ev);
+                EC600N_PublishEx(EC600N_TOPIC_EVENTS, (const uint8_t *)event_buf, ev_len, 1, 0);
+            }
+            /* Immediately send back updated telemetry so Web HMI reflects state in real time */
+            send_telemetry_publish();
+        }
     }
-    /* ROUTE 3: On-demand request to sync sensor data */
-    else if (strcmp(topic, MQTT_TOPIC_SYNC_REQ) == 0 || strstr(topic, "sync") != NULL) {
-        send_sensor_telemetry_sync();
+    /* ROUTE 2: Topic /config (Downlink: Configuration object with retain=true) */
+    else if (strstr(topic, "/config") != NULL || strstr(topic, "config") != NULL) {
+        irrigation_handle_config(json_buf);
+        send_telemetry_publish();
     }
 }
 ```

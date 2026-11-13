@@ -1,4 +1,4 @@
-# Install script for directory: D:/Project_VSCode/IoT_Irrigation/firmware/cmake/stm32cubemx
+# Install script for directory: D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/cmake/stm32cubemx
 
 # Set the install prefix
 if(NOT DEFINED CMAKE_INSTALL_PREFIX)
@@ -40,6 +40,6 @@ endif()
 string(REPLACE ";" "\n" CMAKE_INSTALL_MANIFEST_CONTENT
        "${CMAKE_INSTALL_MANIFEST_FILES}")
 if(CMAKE_INSTALL_LOCAL_ONLY)
-  file(WRITE "D:/Project_VSCode/IoT_Irrigation/firmware/build/Debug/cmake/stm32cubemx/install_local_manifest.txt"
+  file(WRITE "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/build/Debug/cmake/stm32cubemx/install_local_manifest.txt"
      "${CMAKE_INSTALL_MANIFEST_CONTENT}")
 endif()

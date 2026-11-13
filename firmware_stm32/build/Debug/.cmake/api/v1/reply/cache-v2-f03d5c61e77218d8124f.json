@@ -179,7 +179,7 @@
 				}
 			],
 			"type" : "INTERNAL",
-			"value" : "d:/Project_VSCode/IoT_Irrigation/firmware/build/Debug"
+			"value" : "d:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/build/Debug"
 		},
 		{
 			"name" : "CMAKE_CACHE_MAJOR_VERSION",
@@ -647,7 +647,7 @@
 				}
 			],
 			"type" : "STATIC",
-			"value" : "D:/Project_VSCode/IoT_Irrigation/firmware/build/Debug/CMakeFiles/pkgRedirects"
+			"value" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/build/Debug/CMakeFiles/pkgRedirects"
 		},
 		{
 			"name" : "CMAKE_GENERATOR",
@@ -707,7 +707,7 @@
 				}
 			],
 			"type" : "INTERNAL",
-			"value" : "D:/Project_VSCode/IoT_Irrigation/firmware"
+			"value" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32"
 		},
 		{
 			"name" : "CMAKE_INSTALL_PREFIX",
@@ -1195,11 +1195,11 @@
 			[
 				{
 					"name" : "HELPSTRING",
-					"value" : "No help, variable specified on the command line."
+					"value" : "The CMake toolchain file"
 				}
 			],
-			"type" : "UNINITIALIZED",
-			"value" : "D:/Project_VSCode/IoT_Irrigation/firmware/cmake/gcc-arm-none-eabi.cmake"
+			"type" : "FILEPATH",
+			"value" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/cmake/gcc-arm-none-eabi.cmake"
 		},
 		{
 			"name" : "CMAKE_VERBOSE_MAKEFILE",
@@ -1227,7 +1227,7 @@
 				}
 			],
 			"type" : "STATIC",
-			"value" : "D:/Project_VSCode/IoT_Irrigation/firmware/build/Debug"
+			"value" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/build/Debug"
 		},
 		{
 			"name" : "firmware_IS_TOP_LEVEL",
@@ -1251,7 +1251,7 @@
 				}
 			],
 			"type" : "STATIC",
-			"value" : "D:/Project_VSCode/IoT_Irrigation/firmware"
+			"value" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32"
 		}
 	],
 	"kind" : "cache",

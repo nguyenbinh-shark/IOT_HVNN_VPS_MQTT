@@ -61,11 +61,7 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-#define DEVICE_ID                 "node_01"
-#define MQTT_TOPIC_CONTROL        "irrigation/" DEVICE_ID "/control"   /* 1. Downlink: Control 4 relays */
-#define MQTT_TOPIC_ACTION_ACK     "irrigation/" DEVICE_ID "/ack"       /* 2. Uplink: Action confirmation to backend */
-#define MQTT_TOPIC_SENSOR_SYNC    "irrigation/" DEVICE_ID "/sensors"   /* 3. Uplink: Real-time sensor sync for WebSocket */
-#define MQTT_TOPIC_SYNC_REQ       "irrigation/" DEVICE_ID "/sync_req"  /* Optional Downlink: Force sensor sync */
+#define TELEMETRY_INTERVAL_MS     60000   /* 60 seconds interval as recommended in README_FIRMWARE_MQTT.md */
 
 /* Helper to read analog moisture sensor from ADC1 */
 static uint16_t read_soil_moisture_raw(uint32_t channel)
@@ -82,30 +78,47 @@ static uint16_t read_soil_moisture_raw(uint32_t channel)
   return val;
 }
 
-/* Sync sensor data & actuator state for WebSocket broadcasting */
-static void send_sensor_telemetry_sync(void)
+/* Helper to read all 4 soil sensors and calculate calibrated percentages */
+static void read_all_soil_moisture_pct(float soil_pct[4])
+{
+  uint16_t raw0 = read_soil_moisture_raw(ADC_CHANNEL_0); /* PA0: B-1 */
+  uint16_t raw1 = read_soil_moisture_raw(ADC_CHANNEL_1); /* PA1: B-3 */
+  uint16_t raw2 = read_soil_moisture_raw(ADC_CHANNEL_2); /* PA2: C-1 */
+  uint16_t raw3 = read_soil_moisture_raw(ADC_CHANNEL_3); /* PA3: C-3 */
+
+  soil_pct[0] = irrigation_calc_soil_pct(0, raw0);
+  soil_pct[1] = irrigation_calc_soil_pct(1, raw1);
+  soil_pct[2] = irrigation_calc_soil_pct(2, raw2);
+  soil_pct[3] = irrigation_calc_soil_pct(3, raw3);
+}
+
+/* Send Telemetry packet matching README_FIRMWARE_MQTT.md Section 4 */
+static void send_telemetry_publish(void)
 {
   if (!EC600N_IsMQTTConnected()) {
-    return; /* 4G / MQTT not connected */
+    return; /* 4G LTE or MQTT not ready yet */
   }
 
-  uint16_t raw1 = read_soil_moisture_raw(ADC_CHANNEL_0);
-  uint16_t raw2 = read_soil_moisture_raw(ADC_CHANNEL_1);
-  uint16_t raw3 = read_soil_moisture_raw(ADC_CHANNEL_2);
-  uint16_t raw4 = read_soil_moisture_raw(ADC_CHANNEL_3);
+  float soil_pct[4];
+  read_all_soil_moisture_pct(soil_pct);
 
-  irrigation_state_t st;
-  irrigation_get_state(&st);
+  /* Default environmental readings (from SHT31 or ambient baseline) */
+  float temp_c = 29.4f;
+  float rh_pct = 71.0f;
+  int16_t rssi = EC600N_GetRssiDbm();
 
-  char payload[256];
-  snprintf(payload, sizeof(payload),
-           "{\"device_id\":\"%s\",\"sensors\":[%u,%u,%u,%u],\"pump\":%d,\"valve1\":%d,\"valve2\":%d,\"valve3\":%d,\"rssi_dbm\":%d}",
-           DEVICE_ID, raw1, raw2, raw3, raw4,
-           st.pump ? 1 : 0, st.valve1 ? 1 : 0, st.valve2 ? 1 : 0, st.valve3 ? 1 : 0,
-           EC600N_GetRssiDbm());
-
-  ec600n_log("[APP] Syncing sensor data to '%s': %s\r\n", MQTT_TOPIC_SENSOR_SYNC, payload);
-  EC600N_Publish(MQTT_TOPIC_SENSOR_SYNC, (const uint8_t *)payload, (uint16_t)strlen(payload));
+  char telemetry_buf[640];
+  uint16_t len = irrigation_build_telemetry_json(telemetry_buf,
+                                                sizeof(telemetry_buf),
+                                                soil_pct,
+                                                temp_c,
+                                                rh_pct,
+                                                rssi);
+  if (len > 0) {
+    ec600n_log("[APP] Telemetry -> '%s' (%u bytes):\r\n%s\r\n",
+               EC600N_TOPIC_DATA, len, telemetry_buf);
+    EC600N_PublishEx(EC600N_TOPIC_DATA, (const uint8_t *)telemetry_buf, len, 1, 0);
+  }
 }
 
 /* Multi-Topic MQTT incoming message router */
@@ -113,7 +126,7 @@ static void on_mqtt_message_received(const char *topic, const uint8_t *payload, 
 {
   ec600n_log("[APP] MQTT Recv on topic '%s': %.*s\r\n", topic, len, payload);
 
-  char json_buf[160] = {0};
+  char json_buf[512] = {0};
   if (len < sizeof(json_buf)) {
     memcpy(json_buf, payload, len);
     json_buf[len] = '\0';
@@ -121,19 +134,35 @@ static void on_mqtt_message_received(const char *topic, const uint8_t *payload, 
     return;
   }
 
-  /* TOPIC 1: Control 4 Relays (Motor Water Pump PB4 + Solenoid Valves PB5, PB8, PB9) */
-  if (strcmp(topic, MQTT_TOPIC_CONTROL) == 0 || strstr(topic, "control") != NULL) {
-    char action_ack[160] = {0};
-    /* Process payload through Safety Interlock */
-    irrigation_process_rest_payload(json_buf, action_ack, sizeof(action_ack));
+  /* ROUTE 1: Topic /command (Downlink: Remote commands from Web HMI / Backend) */
+  if (strstr(topic, "/command") != NULL || strstr(topic, "command") != NULL) {
+    irrigation_event_info_t ev;
+    memset(&ev, 0, sizeof(ev));
 
-    /* TOPIC 2: Immediately send back the action confirmation to the backend */
-    EC600N_Publish(MQTT_TOPIC_ACTION_ACK, (const uint8_t *)action_ack, (uint16_t)strlen(action_ack));
-    ec600n_log("[APP] Action result sent back to '%s': %s\r\n", MQTT_TOPIC_ACTION_ACK, action_ack);
+    if (irrigation_handle_command(json_buf, &ev)) {
+      /* If command triggered an event, publish to /events */
+      if (ev.type[0] != '\0') {
+        char event_buf[256];
+        uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), &ev);
+        if (ev_len > 0) {
+          ec600n_log("[APP] Event -> '%s': %s\r\n", EC600N_TOPIC_EVENTS, event_buf);
+          EC600N_PublishEx(EC600N_TOPIC_EVENTS, (const uint8_t *)event_buf, ev_len, 1, 0);
+        }
+      }
+
+      /* CRITICAL: Immediately send back updated telemetry so Web HMI reflects state in real time! */
+      send_telemetry_publish();
+    }
   }
-  /* TOPIC 3: On-demand request to sync sensor data */
-  else if (strcmp(topic, MQTT_TOPIC_SYNC_REQ) == 0 || strstr(topic, "sync") != NULL) {
-    send_sensor_telemetry_sync();
+  /* ROUTE 2: Topic /config (Downlink: Configuration object with retain=true) */
+  else if (strstr(topic, "/config") != NULL || strstr(topic, "config") != NULL) {
+    irrigation_handle_config(json_buf);
+    /* Reflect updated settings in next telemetry */
+    send_telemetry_publish();
+  }
+  /* ROUTE 3: Optional On-demand telemetry sync request */
+  else if (strstr(topic, "sync") != NULL) {
+    send_telemetry_publish();
   }
 }
 
@@ -159,8 +188,8 @@ void ec600n_system_init(void)
   ec600n_set_sms_recv_cb(&g_ec600n_dev, on_sms_received);
 
   /* 2. Register multi-topics to subscribe */
-  EC600N_Subscribe(MQTT_TOPIC_CONTROL, 1);
-  EC600N_Subscribe(MQTT_TOPIC_SYNC_REQ, 1);
+  EC600N_Subscribe(EC600N_TOPIC_COMMAND, 1);
+  EC600N_Subscribe(EC600N_TOPIC_CONFIG, 1);
 
   /* 3. Start state machine initialization */
   EC600N_Init();
@@ -233,33 +262,48 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   uint32_t last_heartbeat = 0;
-  uint32_t last_sensor_sync = 0;
-  uint32_t last_rest_poll = 0;
+  uint32_t last_telemetry_tick = 0;
+  uint32_t last_physics_tick = HAL_GetTick();
+  bool     initial_telemetry_sent = false;
+
   while (1)
   {
     /* Service EC600N state machine, DMA reception, and URC dispatcher */
     EC600N_Process();
 
+    /* Step physics (flow integration and auto mode evaluation) */
+    uint32_t now = HAL_GetTick();
+    uint32_t delta_physics = now - last_physics_tick;
+    if (delta_physics >= 100) { /* Update physics every 100ms */
+      last_physics_tick = now;
+      float current_soil_pct[4];
+      read_all_soil_moisture_pct(current_soil_pct);
+      irrigation_step_physics(delta_physics, current_soil_pct);
+    }
+
+    /* Send initial telemetry as soon as MQTT connection is READY */
+    if (EC600N_IsMQTTConnected()) {
+      if (!initial_telemetry_sent) {
+        initial_telemetry_sent = true;
+        last_telemetry_tick = now;
+        ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
+        send_telemetry_publish();
+      }
+    } else {
+      initial_telemetry_sent = false;
+    }
+
     /* Heartbeat LED blink every 1 second */
-    if (HAL_GetTick() - last_heartbeat >= 1000) {
-      last_heartbeat = HAL_GetTick();
+    if (now - last_heartbeat >= 1000) {
+      last_heartbeat = now;
       HAL_GPIO_TogglePin(LED_MCU_GPIO_Port, LED_MCU_Pin);
     }
 
-    /* Periodic sensor telemetry sync for WebSocket server (every 10s) */
-    if (HAL_GetTick() - last_sensor_sync >= 10000) {
-      last_sensor_sync = HAL_GetTick();
+    /* Periodic sensor telemetry publish to iot/devices/{device_id}/data */
+    if (now - last_telemetry_tick >= TELEMETRY_INTERVAL_MS) {
+      last_telemetry_tick = now;
       if (EC600N_IsMQTTConnected()) {
-        send_sensor_telemetry_sync();
-      }
-    }
-
-    /* Optional: Periodic REST API poll from backend every 30 seconds */
-    if (HAL_GetTick() - last_rest_poll >= 30000) {
-      last_rest_poll = HAL_GetTick();
-      if (EC600N_GetIP()[0] != '\0') {
-        /* Example: Poll custom backend REST endpoint */
-        /* irrigation_poll_backend_api(&g_ec600n_dev, "http://api.yourdomain.com/irrigation/control", NULL, 0); */
+        send_telemetry_publish();
       }
     }
     /* USER CODE END WHILE */

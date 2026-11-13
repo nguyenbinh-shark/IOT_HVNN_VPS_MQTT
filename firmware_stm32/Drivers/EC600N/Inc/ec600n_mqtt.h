@@ -52,6 +52,7 @@ extern ec600n_mqtt_ctx_t g_ec600n_mqtt;
 ec600n_err_t ec600n_mqtt_init(void);
 ec600n_err_t ec600n_mqtt_cfg_tls(uint8_t ssl_ctx, uint8_t version, uint8_t sni, uint8_t seclevel);
 ec600n_err_t ec600n_mqtt_cfg_params(uint8_t client_idx, uint8_t ssl_ctx, uint8_t version, uint8_t pdpcid, uint16_t keepalive);
+ec600n_err_t ec600n_mqtt_cfg_will(uint8_t client_idx, const char *topic, const char *msg, uint8_t qos, uint8_t retain);
 
 /* MQTT Connection Management */
 ec600n_err_t ec600n_mqtt_client_open(uint8_t client_idx, const char *host, uint16_t port, uint32_t timeout_ms);

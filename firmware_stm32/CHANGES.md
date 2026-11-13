@@ -123,3 +123,37 @@
 - **Memory Consumption:**
   - **Flash:** `64,184 bytes / 262,144 bytes (24.48%)`
   - **RAM:** `11,928 bytes / 65,536 bytes (18.20%)`
+
+---
+
+## 4. Full MQTT Backend Integration (2026-11-13)
+
+### 4.1 Specification & Protocol Alignment
+- **File Reference:** [`README_FIRMWARE_MQTT.md`](file:///D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/README_FIRMWARE_MQTT.md)
+- **Broker:** `m12dfadd.ala.asia-southeast1.emqxsl.com:8883` (MQTTS TLS 1.2, SNI enabled)
+- **SIM Card:** MobiFone (APN: `m-wap`)
+- **Device ID:** `stm32_hvnn_test_01` | **Client ID:** `ec600n_stm32_hvnn_test_01`
+- **Topics:**
+  - Publish Telemetry: `iot/devices/stm32_hvnn_test_01/data` (QoS 1, retain: false)
+  - Subscribe Commands: `iot/devices/stm32_hvnn_test_01/command` (QoS 1)
+  - Subscribe Config: `iot/devices/stm32_hvnn_test_01/config` (QoS 1, retain: true)
+  - Publish Status: `iot/devices/stm32_hvnn_test_01/status` (QoS 1, retain: true)
+  - Publish Events: `iot/devices/stm32_hvnn_test_01/events` (QoS 1, retain: false)
+
+### 4.2 Key Modifications
+1. **LWT & Status Management (`ec600n_mqtt.c`, `ec600n.c`):**
+   - Implemented `ec600n_mqtt_cfg_will()` using `AT+QMTCFG="will"` for LWT on topic `/status` with payload `"offline"`, QoS 1, retain = 1.
+   - Automatically publishes `"online"` with QoS 1, retain = 1 upon connection ready.
+2. **Telemetry Payload Formatter (`irrigation_ctrl.c`):**
+   - Implemented `irrigation_build_telemetry_json()` formatting 100% compliant JSON containing `device_id`, `seq`, `recorded_at` (ISO 8601 UTC+7), `soil_pct` (4 calibrated values for [B-1, B-3, C-1, C-3]), `temp_c`, `rh_pct`, `vpd_kpa`, `tank_ok`, `pump_on`, `control_mode`, `rssi_dbm`, `rtc_time`, and 3 rows with `daily_l`, `flow_lpm`, and `mode`.
+3. **Command Processor with Immediate Feedback (`irrigation_ctrl.c`, `main.c`):**
+   - Handles 8 actions (`start`, `stop`, `pump_on`, `pump_off`, `set_mode`, `estop`, `clear_fault`) + `sync_rtc`.
+   - Dispatches events to `iot/devices/stm32_hvnn_test_01/events`.
+   - Immediately publishes updated telemetry back to `/data` after command execution for real-time Web HMI sync.
+4. **Retain Config Parser (`irrigation_ctrl.c`):**
+   - Safely parses and updates 16 configuration parameters without dynamic memory allocation.
+5. **Memory & Build Status:**
+   - Flash: `89,548 bytes / 262,144 bytes (34.16%)`
+   - RAM: `14,672 bytes / 65,536 bytes (22.39%)`
+   - Status: Clean build, 0 errors, 0 warnings.
+

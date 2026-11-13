@@ -62,21 +62,21 @@
 				{
 					"directoryIndex" : 1,
 					"id" : "STM32_Drivers::@768a070a0fe75716b479",
-					"jsonFile" : "target-STM32_Drivers-Debug-f0678ec33dc5d69006d4.json",
+					"jsonFile" : "target-STM32_Drivers-Debug-a0242b927002586aaf37.json",
 					"name" : "STM32_Drivers",
 					"projectIndex" : 0
 				},
 				{
 					"directoryIndex" : 1,
 					"id" : "USB_Device_Library::@768a070a0fe75716b479",
-					"jsonFile" : "target-USB_Device_Library-Debug-2481280b00ea24512bdb.json",
+					"jsonFile" : "target-USB_Device_Library-Debug-828c632471789a4d6fc9.json",
 					"name" : "USB_Device_Library",
 					"projectIndex" : 0
 				},
 				{
 					"directoryIndex" : 0,
 					"id" : "firmware::@6890427a1f51a3e7e1df",
-					"jsonFile" : "target-firmware-Debug-d5f83f7a413eb39a2989.json",
+					"jsonFile" : "target-firmware-Debug-a3e38cf5392a1017bd2b.json",
 					"name" : "firmware",
 					"projectIndex" : 0
 				}
@@ -86,8 +86,8 @@
 	"kind" : "codemodel",
 	"paths" : 
 	{
-		"build" : "D:/Project_VSCode/IoT_Irrigation/firmware/build/Debug",
-		"source" : "D:/Project_VSCode/IoT_Irrigation/firmware"
+		"build" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/build/Debug",
+		"source" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32"
 	},
 	"version" : 
 	{

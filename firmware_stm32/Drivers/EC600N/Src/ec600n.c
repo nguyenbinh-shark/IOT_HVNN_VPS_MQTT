@@ -273,13 +273,20 @@ static bool query_pdp_ip(void)
 /* -------------------------------------------------------------------------- */
 static void resubscribe_all_topics(void)
 {
-    /* Always subscribe default command topic from TESTED_EC600N_DEBUG.md */
-    ec600n_log("[EC600N] Subscribing default topic '%s'...\r\n", EC600N_MQTT_SUB_TOPIC_DEFAULT);
-    ec600n_mqtt_client_sub(EC600N_MQTT_CLIENT_IDX, EC600N_MQTT_SUB_TOPIC_DEFAULT, 0, EC600N_MQTT_SUB_TIMEOUT_MS);
+    /* Always subscribe Command and Config topics from README_FIRMWARE_MQTT.md (QoS 1) */
+    ec600n_log("[EC600N] Subscribing Command topic '%s' (QoS 1)...\r\n", EC600N_TOPIC_COMMAND);
+    ec600n_mqtt_client_sub(EC600N_MQTT_CLIENT_IDX, EC600N_TOPIC_COMMAND, 1, EC600N_MQTT_SUB_TIMEOUT_MS);
+
+    ec600n_log("[EC600N] Subscribing Config topic '%s' (QoS 1)...\r\n", EC600N_TOPIC_CONFIG);
+    ec600n_mqtt_client_sub(EC600N_MQTT_CLIENT_IDX, EC600N_TOPIC_CONFIG, 1, EC600N_MQTT_SUB_TIMEOUT_MS);
 
     /* Subscribe all application-registered topics */
     for (uint8_t i = 0; i < g_ec600n_dev.sub_count; i++) {
         if (g_ec600n_dev.sub_topics[i].active) {
+            if (strcmp(g_ec600n_dev.sub_topics[i].topic, EC600N_TOPIC_COMMAND) == 0 ||
+                strcmp(g_ec600n_dev.sub_topics[i].topic, EC600N_TOPIC_CONFIG) == 0) {
+                continue;
+            }
             ec600n_log("[EC600N] Subscribing topic '%s' (QoS %u)...\r\n",
                        g_ec600n_dev.sub_topics[i].topic,
                        g_ec600n_dev.sub_topics[i].qos);
@@ -433,12 +440,12 @@ void EC600N_Process(void)
         /* Bước 7: Cấu hình APN (AT+QICSGP=1,1,"m-wap","","",0) */
         case EC600N_STATE_CONFIG_APN: {
             char cmd[128];
-            snprintf(cmd, sizeof(cmd), "AT+QICSGP=%hhu,1,\"%s\",\"%s\",\"%s\",%hhu",
-                     EC600N_PDP_CONTEXT_ID,
+            snprintf(cmd, sizeof(cmd), "AT+QICSGP=%u,1,\"%s\",\"%s\",\"%s\",%u",
+                     (unsigned int)EC600N_PDP_CONTEXT_ID,
                      EC600N_APN,
                      EC600N_APN_USER,
                      EC600N_APN_PWD,
-                     EC600N_APN_AUTH);
+                     (unsigned int)EC600N_APN_AUTH);
             if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS) == EC600N_OK) {
                 ec600n_log("[EC600N] APN configured (%s)\r\n", EC600N_APN);
                 transition_to_state(EC600N_STATE_ACTIVATE_PDP);
@@ -451,7 +458,7 @@ void EC600N_Process(void)
         /* Bước 8: Kích hoạt PDP bằng AT+QIACT=1 */
         case EC600N_STATE_ACTIVATE_PDP: {
             char cmd[32];
-            snprintf(cmd, sizeof(cmd), "AT+QIACT=%hhu", EC600N_PDP_CONTEXT_ID);
+            snprintf(cmd, sizeof(cmd), "AT+QIACT=%u", (unsigned int)EC600N_PDP_CONTEXT_ID);
             ec600n_log("[EC600N] Activating PDP context...\r\n");
             if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_PDP_ACT_TIMEOUT_MS) == EC600N_OK) {
                 transition_to_state(EC600N_STATE_CHECK_IP);
@@ -485,7 +492,7 @@ void EC600N_Process(void)
             }
             break;
 
-        /* Bước 11: Cấu hình MQTT (Section 6) */
+        /* Bước 11: Cấu hình MQTT (Section 6 & README_FIRMWARE_MQTT.md LWT) */
         case EC600N_STATE_CONFIG_MQTT:
             if (ec600n_mqtt_cfg_params(EC600N_MQTT_CLIENT_IDX,
                                        EC600N_SSL_CTX_ID,
@@ -494,6 +501,12 @@ void EC600N_Process(void)
                                        EC600N_MQTT_KEEPALIVE_SEC) == EC600N_OK) {
                 ec600n_log("[EC600N] MQTT Client %u configured (SSL enabled, Keepalive %us)\r\n",
                            EC600N_MQTT_CLIENT_IDX, EC600N_MQTT_KEEPALIVE_SEC);
+
+                /* Configure Last Will and Testament (LWT) on status topic: 'offline', QoS 1, retain 1 */
+                ec600n_mqtt_cfg_will(EC600N_MQTT_CLIENT_IDX, EC600N_TOPIC_STATUS, "offline", 1, 1);
+                ec600n_log("[EC600N] MQTT LWT configured: '%s' -> 'offline' (QoS 1, retain 1)\r\n",
+                           EC600N_TOPIC_STATUS);
+
                 transition_to_state(EC600N_STATE_MQTT_OPEN);
             } else {
                 transition_to_state(EC600N_STATE_ERROR);
@@ -538,13 +551,13 @@ void EC600N_Process(void)
             transition_to_state(EC600N_STATE_MQTT_PUBLISH_TEST);
             break;
 
-        /* Bước 15 & 16: Publish test message & chuyển sang trạng thái READY (Section 9 & 19) */
+        /* Bước 15 & 16: Publish 'online' status (retain=true, QoS 1) & chuyển sang READY */
         case EC600N_STATE_MQTT_PUBLISH_TEST: {
-            const char *hello_payload = EC600N_MQTT_TEST_PAYLOAD;
-            uint16_t hello_len = (uint16_t)strlen(hello_payload);
-            ec600n_log("[EC600N] Publishing test message to '%s' (%u bytes)...\r\n",
-                       EC600N_MQTT_PUB_TOPIC_DEFAULT, hello_len);
-            EC600N_Publish(EC600N_MQTT_PUB_TOPIC_DEFAULT, (const uint8_t *)hello_payload, hello_len);
+            const char *online_payload = "online";
+            uint16_t online_len = (uint16_t)strlen(online_payload);
+            ec600n_log("[EC600N] Publishing status 'online' to '%s' (QoS 1, retain 1)...\r\n",
+                       EC600N_TOPIC_STATUS);
+            EC600N_PublishEx(EC600N_TOPIC_STATUS, (const uint8_t *)online_payload, online_len, 1, 1);
             transition_to_state(EC600N_STATE_READY);
             ec600n_log("==============================================\r\n");
             ec600n_log("   EC600N MQTT SYSTEM IS READY FOR TRAFFIC   \r\n");
@@ -618,7 +631,7 @@ bool EC600N_IsMQTTConnected(void)
     return ec600n_mqtt_is_connected();
 }
 
-bool EC600N_Publish(const char *topic, const uint8_t *payload, uint16_t length)
+bool EC600N_PublishEx(const char *topic, const uint8_t *payload, uint16_t length, uint8_t qos, uint8_t retain)
 {
     if (topic == NULL || payload == NULL) return false;
 
@@ -630,10 +643,16 @@ bool EC600N_Publish(const char *topic, const uint8_t *payload, uint16_t length)
                                               topic,
                                               payload,
                                               length,
-                                              0,
-                                              0,
+                                              qos,
+                                              retain,
                                               EC600N_MQTT_PUB_TIMEOUT_MS);
     return (err == EC600N_OK);
+}
+
+bool EC600N_Publish(const char *topic, const uint8_t *payload, uint16_t length)
+{
+    /* Default to QoS 1, Retain 0 as recommended by README_FIRMWARE_MQTT.md */
+    return EC600N_PublishEx(topic, payload, length, 1, 0);
 }
 
 bool EC600N_Subscribe(const char *topic, uint8_t qos)

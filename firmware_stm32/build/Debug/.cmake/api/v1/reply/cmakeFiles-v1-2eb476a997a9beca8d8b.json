@@ -160,8 +160,8 @@
 	"kind" : "cmakeFiles",
 	"paths" : 
 	{
-		"build" : "D:/Project_VSCode/IoT_Irrigation/firmware/build/Debug",
-		"source" : "D:/Project_VSCode/IoT_Irrigation/firmware"
+		"build" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/build/Debug",
+		"source" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32"
 	},
 	"version" : 
 	{

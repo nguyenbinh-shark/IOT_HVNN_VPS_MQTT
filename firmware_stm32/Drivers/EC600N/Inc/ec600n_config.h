@@ -42,24 +42,34 @@ extern "C" {
 #define EC600N_SSL_SECLEVEL             0       /* 0 = No verification (for testing) */
 
 /* -------------------------------------------------------------------------- */
-/* MQTT Broker & Client Configuration (Section 1, 6, 7, 8)                    */
+/* MQTT Broker & Client Configuration (README_FIRMWARE_MQTT.md & TESTED)       */
 /* -------------------------------------------------------------------------- */
 #define EC600N_MQTT_CLIENT_IDX          1       /* Client index 1 */
 #define EC600N_MQTT_BROKER_HOST         "m12dfadd.ala.asia-southeast1.emqxsl.com"
 #define EC600N_MQTT_BROKER_PORT         8883    /* Secure MQTTS port */
-#define EC600N_MQTT_CLIENT_ID           "EC600N_TEST_1"
-#define EC600N_MQTT_USERNAME            "STM32F4"
-#define EC600N_MQTT_PASSWORD            "1"
+#define EC600N_DEVICE_ID                "stm32_hvnn_test_01"
+#define EC600N_MQTT_CLIENT_ID           "ec600n_" EC600N_DEVICE_ID
+// #define EC600N_MQTT_USERNAME            "STM32F4"
+#define EC600N_MQTT_USERNAME            "tomato"
+// #define EC600N_MQTT_PASSWORD            "1"
+#define EC600N_MQTT_PASSWORD            "tomato"
 #define EC600N_MQTT_KEEPALIVE_SEC       60      /* Keepalive interval 60s */
 #define EC600N_MQTT_VERSION             4       /* 4 = MQTT 3.1.1 */
 #define EC600N_MQTT_SSL_ENABLE          1       /* 1 = Enable SSL for MQTT client */
 
-/* Default MQTT Topics (Section 1, 9, 10) */
-#define EC600N_MQTT_PUB_TOPIC_DEFAULT   "device/test"
-#define EC600N_MQTT_SUB_TOPIC_DEFAULT   "device/command"
-#define EC600N_MQTT_TEST_PAYLOAD        "Hello from EC600N"
+/* Standard Backend Topics (README_FIRMWARE_MQTT.md Section 3) */
+#define EC600N_TOPIC_DATA               "iot/devices/" EC600N_DEVICE_ID "/data"
+#define EC600N_TOPIC_COMMAND            "iot/devices/" EC600N_DEVICE_ID "/command"
+#define EC600N_TOPIC_CONFIG             "iot/devices/" EC600N_DEVICE_ID "/config"
+#define EC600N_TOPIC_STATUS             "iot/devices/" EC600N_DEVICE_ID "/status"
+#define EC600N_TOPIC_EVENTS             "iot/devices/" EC600N_DEVICE_ID "/events"
 
-/* Application Specific Topics */
+/* Default fallback topics */
+#define EC600N_MQTT_PUB_TOPIC_DEFAULT   EC600N_TOPIC_DATA
+#define EC600N_MQTT_SUB_TOPIC_DEFAULT   EC600N_TOPIC_COMMAND
+#define EC600N_MQTT_TEST_PAYLOAD        "online"
+
+/* Legacy Irrigation Topics (deprecated) */
 #define EC600N_TOPIC_IRRIGATION_CONTROL "irrigation/node_01/control"
 #define EC600N_TOPIC_IRRIGATION_ACK     "irrigation/node_01/ack"
 #define EC600N_TOPIC_IRRIGATION_SENSORS "irrigation/node_01/sensors"
@@ -69,9 +79,9 @@ extern "C" {
 /* Buffer Sizes & Internal Limits (Section 13)                                */
 /* -------------------------------------------------------------------------- */
 #define EC600N_DMA_RX_BUFFER_SIZE       1024    /* Hardware DMA RX buffer size */
-#define EC600N_DMA_TX_BUFFER_SIZE       512     /* Hardware DMA TX buffer size */
+#define EC600N_DMA_TX_BUFFER_SIZE       1024    /* Hardware DMA TX buffer size (enables large JSON payloads) */
 #define EC600N_RING_BUFFER_SIZE         2048    /* Software circular FIFO ring buffer */
-#define EC600N_LINE_BUFFER_SIZE         512     /* Maximum length for a single AT response line */
+#define EC600N_LINE_BUFFER_SIZE         1024    /* Maximum length for a single AT response line */
 #define EC600N_CMD_RESP_BUFFER_SIZE     1024    /* Maximum buffer size for command responses */
 #define EC600N_MAX_URC_HANDLERS         16      /* Maximum registered URC handlers */
 #define EC600N_MAX_SUB_TOPICS           8       /* Maximum concurrent subscribed topics */

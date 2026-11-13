@@ -186,19 +186,19 @@ ec600n_err_t ec600n_mqtt_cfg_tls(uint8_t ssl_ctx, uint8_t version, uint8_t sni, 
     char cmd[64];
 
     /* 1. SSL version (4 = TLS 1.2) */
-    snprintf(cmd, sizeof(cmd), "AT+QSSLCFG=\"sslversion\",%hhu,%hhu", ssl_ctx, version);
+    snprintf(cmd, sizeof(cmd), "AT+QSSLCFG=\"sslversion\",%u,%u", (unsigned int)ssl_ctx, (unsigned int)version);
     if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS) != EC600N_OK) {
         return EC600N_ERR_AT_ERROR;
     }
 
     /* 2. SNI Enable */
-    snprintf(cmd, sizeof(cmd), "AT+QSSLCFG=\"sni\",%hhu,%hhu", ssl_ctx, sni);
+    snprintf(cmd, sizeof(cmd), "AT+QSSLCFG=\"sni\",%u,%u", (unsigned int)ssl_ctx, (unsigned int)sni);
     if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS) != EC600N_OK) {
         return EC600N_ERR_AT_ERROR;
     }
 
     /* 3. Security Level (0 = no verify for test) */
-    snprintf(cmd, sizeof(cmd), "AT+QSSLCFG=\"seclevel\",%hhu,%hhu", ssl_ctx, seclevel);
+    snprintf(cmd, sizeof(cmd), "AT+QSSLCFG=\"seclevel\",%u,%u", (unsigned int)ssl_ctx, (unsigned int)seclevel);
     if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS) != EC600N_OK) {
         return EC600N_ERR_AT_ERROR;
     }
@@ -211,30 +211,44 @@ ec600n_err_t ec600n_mqtt_cfg_params(uint8_t client_idx, uint8_t ssl_ctx, uint8_t
     char cmd[64];
 
     /* 1. Enable SSL for MQTT client with context */
-    snprintf(cmd, sizeof(cmd), "AT+QMTCFG=\"ssl\",%hhu,1,%hhu", client_idx, ssl_ctx);
+    snprintf(cmd, sizeof(cmd), "AT+QMTCFG=\"ssl\",%u,1,%u", (unsigned int)client_idx, (unsigned int)ssl_ctx);
     if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS) != EC600N_OK) {
         return EC600N_ERR_AT_ERROR;
     }
 
     /* 2. MQTT Version (4 = 3.1.1) */
-    snprintf(cmd, sizeof(cmd), "AT+QMTCFG=\"version\",%hhu,%hhu", client_idx, version);
+    snprintf(cmd, sizeof(cmd), "AT+QMTCFG=\"version\",%u,%u", (unsigned int)client_idx, (unsigned int)version);
     if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS) != EC600N_OK) {
         return EC600N_ERR_AT_ERROR;
     }
 
     /* 3. PDP Context ID */
-    snprintf(cmd, sizeof(cmd), "AT+QMTCFG=\"pdpcid\",%hhu,%hhu", client_idx, pdpcid);
+    snprintf(cmd, sizeof(cmd), "AT+QMTCFG=\"pdpcid\",%u,%u", (unsigned int)client_idx, (unsigned int)pdpcid);
     if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS) != EC600N_OK) {
         return EC600N_ERR_AT_ERROR;
     }
 
     /* 4. Keepalive */
-    snprintf(cmd, sizeof(cmd), "AT+QMTCFG=\"keepalive\",%hhu,%hu", client_idx, keepalive);
+    snprintf(cmd, sizeof(cmd), "AT+QMTCFG=\"keepalive\",%u,%u", (unsigned int)client_idx, (unsigned int)keepalive);
     if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS) != EC600N_OK) {
         return EC600N_ERR_AT_ERROR;
     }
 
     g_ec600n_mqtt.is_configured = true;
+    return EC600N_OK;
+}
+
+ec600n_err_t ec600n_mqtt_cfg_will(uint8_t client_idx, const char *topic, const char *msg, uint8_t qos, uint8_t retain)
+{
+    if (topic == NULL || msg == NULL) return EC600N_ERR_PARAM;
+
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "AT+QMTCFG=\"will\",%u,1,%u,%u,\"%s\",\"%s\"",
+             (unsigned int)client_idx, (unsigned int)qos, (unsigned int)retain, topic, msg);
+    if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS) != EC600N_OK) {
+        return EC600N_ERR_AT_ERROR;
+    }
+
     return EC600N_OK;
 }
 
@@ -246,7 +260,7 @@ ec600n_err_t ec600n_mqtt_client_open(uint8_t client_idx, const char *host, uint1
     if (host == NULL || port == 0) return EC600N_ERR_PARAM;
 
     char cmd[128];
-    snprintf(cmd, sizeof(cmd), "AT+QMTOPEN=%hhu,\"%s\",%hu", client_idx, host, port);
+    snprintf(cmd, sizeof(cmd), "AT+QMTOPEN=%u,\"%s\",%u", (unsigned int)client_idx, host, (unsigned int)port);
 
     g_ec600n_mqtt.open_pending = true;
     g_ec600n_mqtt.open_result  = -1;
@@ -279,10 +293,10 @@ ec600n_err_t ec600n_mqtt_client_conn(uint8_t client_idx, const char *client_id, 
 
     char cmd[160];
     if (user != NULL && strlen(user) > 0) {
-        snprintf(cmd, sizeof(cmd), "AT+QMTCONN=%hhu,\"%s\",\"%s\",\"%s\"",
-                 client_idx, client_id, user, pwd ? pwd : "");
+        snprintf(cmd, sizeof(cmd), "AT+QMTCONN=%u,\"%s\",\"%s\",\"%s\"",
+                 (unsigned int)client_idx, client_id, user, pwd ? pwd : "");
     } else {
-        snprintf(cmd, sizeof(cmd), "AT+QMTCONN=%hhu,\"%s\"", client_idx, client_id);
+        snprintf(cmd, sizeof(cmd), "AT+QMTCONN=%u,\"%s\"", (unsigned int)client_idx, client_id);
     }
 
     g_ec600n_mqtt.conn_pending = true;
@@ -314,10 +328,10 @@ ec600n_err_t ec600n_mqtt_client_conn(uint8_t client_idx, const char *client_id, 
 ec600n_err_t ec600n_mqtt_client_disc(uint8_t client_idx)
 {
     char cmd[32];
-    snprintf(cmd, sizeof(cmd), "AT+QMTDISC=%hhu", client_idx);
+    snprintf(cmd, sizeof(cmd), "AT+QMTDISC=%u", (unsigned int)client_idx);
     ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS);
 
-    snprintf(cmd, sizeof(cmd), "AT+QMTCLOSE=%hhu", client_idx);
+    snprintf(cmd, sizeof(cmd), "AT+QMTCLOSE=%u", (unsigned int)client_idx);
     ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS);
 
     g_ec600n_mqtt.is_connected = false;
@@ -354,8 +368,8 @@ ec600n_err_t ec600n_mqtt_client_pub(uint8_t client_idx,
     if (g_ec600n_mqtt.next_pub_msgid == 0) g_ec600n_mqtt.next_pub_msgid = 1;
 
     char cmd[160];
-    snprintf(cmd, sizeof(cmd), "AT+QMTPUBEX=%hhu,%hu,%hhu,%hhu,\"%s\",%hu",
-             client_idx, msgid, qos, retain, topic, length);
+    snprintf(cmd, sizeof(cmd), "AT+QMTPUBEX=%u,%u,%u,%u,\"%s\",%u",
+             (unsigned int)client_idx, (unsigned int)msgid, (unsigned int)qos, (unsigned int)retain, topic, (unsigned int)length);
 
     g_ec600n_mqtt.pub_pending = true;
     g_ec600n_mqtt.pub_result  = -1;
@@ -409,8 +423,8 @@ ec600n_err_t ec600n_mqtt_client_sub(uint8_t client_idx,
     if (g_ec600n_mqtt.next_sub_msgid == 0) g_ec600n_mqtt.next_sub_msgid = 1;
 
     char cmd[160];
-    snprintf(cmd, sizeof(cmd), "AT+QMTSUB=%hhu,%hu,\"%s\",%hhu",
-             client_idx, msgid, topic, qos);
+    snprintf(cmd, sizeof(cmd), "AT+QMTSUB=%u,%u,\"%s\",%u",
+             (unsigned int)client_idx, (unsigned int)msgid, topic, (unsigned int)qos);
 
     g_ec600n_mqtt.sub_pending = true;
     g_ec600n_mqtt.sub_result  = -1;

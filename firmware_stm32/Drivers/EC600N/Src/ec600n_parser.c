@@ -14,6 +14,7 @@
 #include "usbd_cdc_if.h"
 #include "usb_device.h"
 extern USBD_HandleTypeDef hUsbDeviceFS;
+static uint8_t s_usb_tx_buf[512];
 #endif
 
 ec600n_parser_ctx_t g_ec600n_parser;
@@ -24,22 +25,26 @@ ec600n_parser_ctx_t g_ec600n_parser;
 void ec600n_log(const char *fmt, ...)
 {
 #if (EC600N_DEBUG_ENABLE == 1)
-    char log_buf[256];
+    char log_buf[384];
     va_list args;
     va_start(args, fmt);
     int len = vsnprintf(log_buf, sizeof(log_buf), fmt, args);
     va_end(args);
 
     if (len <= 0) return;
+    if (len > (int)sizeof(s_usb_tx_buf)) len = sizeof(s_usb_tx_buf);
 
 #if (EC600N_DEBUG_USE_USB_CDC == 1)
     if (hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED)
     {
         uint32_t start = HAL_GetTick();
-        while (CDC_Transmit_FS((uint8_t *)log_buf, (uint16_t)len) == USBD_BUSY)
+        USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef *)hUsbDeviceFS.pClassData;
+        while (hcdc != NULL && hcdc->TxState != 0)
         {
-            if (HAL_GetTick() - start > 10) break;
+            if (HAL_GetTick() - start > 20) return; /* Drop packet instead of corrupting ongoing USB transfer */
         }
+        memcpy(s_usb_tx_buf, log_buf, len);
+        CDC_Transmit_FS(s_usb_tx_buf, (uint16_t)len);
     }
 #else
     printf("%s", log_buf);
