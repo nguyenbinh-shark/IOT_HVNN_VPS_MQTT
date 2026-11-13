@@ -28,6 +28,8 @@
 | **PA11** | USB_OTG_FS_DM | Cổng Micro-USB (D-) | USB CDC Virtual COM / DFU Bootloader |
 | **PA12** | USB_OTG_FS_DP | Cổng Micro-USB (D+) | USB CDC Virtual COM / DFU Bootloader |
 | **PC13** | GPIO Output | LED Tích hợp trên board | Heartbeat LED (nhấp nháy 1s/lần) |
+| **PC14** | RCC_OSC32_IN | Thạch anh LSE 32.768kHz | Bộ dao động ngoài chính xác cho RTC phần cứng |
+| **PC15** | RCC_OSC32_OUT | Thạch anh LSE 32.768kHz | Bộ dao động ngoài chính xác cho RTC phần cứng |
 
 ---
 
@@ -63,7 +65,8 @@ Mở bất kỳ phần mềm Serial Monitor (VSCode Serial Monitor, Arduino IDE,
 | **`debug`** hoặc **`test`** | **Kích hoạt Chế độ Test Cảm biến:** Tạm dừng modem EC600N 4G, bắt đầu đọc và in liên tục thông số 4 cảm biến đất (ADC Raw + %) và cảm biến AHT30 (Nhiệt độ, Độ ẩm, VPD) định kỳ mỗi 1 giây qua USB. |
 | **`normal`** hoặc **`run`** | **Kích hoạt Chế độ Chạy thật:** Khởi động modem EC600N 4G LTE, cấu hình APN, kích hoạt PDP context, kết nối MQTT Broker EMQX qua cổng bảo mật 8883 (TLS 1.2), gửi dữ liệu định kỳ và xử lý lệnh điều khiển từ xa. |
 | **`dfu`** hoặc **`boot`** | **Reboot sang USB DFU Bootloader:** Ghi mã cờ `0xDEADBEEF` vào thanh ghi `RTC->BKP0R`, thực hiện Software Reset và nhảy thẳng vào ROM Bootloader của ST. Thiết bị nhận diện là `STM32 BOOTLOADER` trên PC để nạp firmware mới. |
-| **`status`** | **Xem chẩn đoán hệ thống:** In chế độ đang chạy, thời gian uptime, thông số AHT30, trạng thái sóng 4G (CSQ / RSSI dBm), trạng thái kết nối MQTT, trạng thái Bơm và 3 Van. |
+| **`status`** | **Xem chẩn đoán hệ thống:** In chế độ đang chạy, thời gian uptime, thời gian RTC phần cứng, thông số AHT30, trạng thái sóng 4G (CSQ / RSSI dBm), trạng thái kết nối MQTT, trạng thái Bơm và 3 Van. |
+| **`time [val]`** | **Xem hoặc cài đặt RTC:** Gõ `time` để xem giờ hiện tại; hoặc gõ `time 2026-11-13 15:30:00` / `time 1794531600` để cài đặt thời gian trực tiếp qua cổng USB. |
 | **`reboot`** hoặc **`reset`** | Khởi động lại vi điều khiển (Software System Reset). |
 | **`help`** hoặc **`?`** | In bảng trợ giúp các câu lệnh trên terminal. |
 
@@ -98,7 +101,32 @@ Tránh xung nhiễu điện áp cao tần khi modem 4G phát công suất RF (đ
 
 ---
 
-## 4. Cơ chế Điều khiển Thủy lực & Khóa liên động An toàn (Safety Interlocks)
+## 4. Khối Đồng Hồ Thời Gian Thực Phần Cứng (Hardware RTC + LSE 32.768kHz)
+
+Firmware tích hợp toàn diện ngoại vi RTC phần cứng độc lập sử dụng thạch anh ngoài LSE 32.768kHz (PC14/PC15) và bộ lịch (Calendar):
+
+1. **Bảo toàn thời gian khi Reset / Khởi động lại (Zero-Time Loss on Reboot):**
+   * Sử dụng cờ khởi tạo `RTC_BKP_DR1 = 0x32F2`. Khi MCU khởi động lại (bấm nút reset, software reset, hoặc mất nguồn tạm thời khi có pin backup), hàm `MX_RTC_Init()` kiểm tra cờ này và lập tức bỏ qua bước set giờ mặc định, giúp RTC tiếp tục chạy liên tục không bị reset về 00:00:00.
+   * Phân vùng thanh ghi sao lưu Backup Domain an toàn:
+     - `RTC_BKP_DR0` (`RTC->BKP0R`): Dành riêng cho cờ kích hoạt DFU Bootloader (`0xDEADBEEF`).
+     - `RTC_BKP_DR1` (`RTC->BKP1R`): Cờ xác nhận RTC đã khởi tạo (`0x32F2`).
+     - `RTC_BKP_DR2` (`RTC->BKP2R`): Cờ xác nhận đã đồng bộ giờ chuẩn từ Cloud (`0x594E`).
+2. **Đồng bộ thời gian tức thời qua MQTT (Cloud Time Sync):**
+   * STM32 tự động subscribe các topic:
+     - `iot/devices/stm32_hvnn_test_01/sync`
+     - `iot/devices/stm32_hvnn_test_01/time`
+     - `iot/devices/stm32_hvnn_test_01/command` (với lệnh `"action": "sync_rtc"`)
+   * Khi backend/broker gửi bản tin đồng bộ (hỗ trợ cả định dạng Unix epoch số nguyên `1794531600` hoặc chuỗi ISO `2026-11-13T08:00:00+07:00`):
+     - Hàm chuyển đổi nhanh theo thuật toán Howard Hinnant giải mã lịch/thời gian với độ phức tạp $O(1)$ và hỗ trợ năm nhuận chính xác.
+     - Thanh ghi phần cứng RTC được cập nhật tức thời bằng `rtc_set_epoch()` hoặc `rtc_set_iso()`.
+     - STM32 ngay lập tức tiếp tục đếm giờ tiến về phía trước từ mốc vừa đồng bộ.
+     - Phát bản tin sự kiện xác nhận `{"type": "sync_rtc", ...}` lên topic `/events` và đẩy gói telemetry chứa giờ mới.
+3. **Đồng bộ dự phòng qua sóng di động (Cellular NITZ Fallback):**
+   * Khi 4G EC600N kết nối mạng thành công, nếu RTC chưa từng được đồng bộ (`!rtc_is_synced()`), firmware tự động đọc giờ trạm BTS qua lệnh `AT+CCLK?` để nạp vào RTC.
+
+---
+
+## 5. Cơ chế Điều khiển Thủy lực & Khóa liên động An toàn (Safety Interlocks)
 
 Để bảo vệ đường ống không bị nổ và máy bơm không bị cháy do chạy quá áp hoặc chạy khô, firmware tích hợp bộ luật khóa liên động cấp phần cứng:
 
@@ -115,21 +143,23 @@ Tránh xung nhiễu điện áp cao tần khi modem 4G phát công suất RF (đ
 
 ---
 
-## 5. Kiến trúc Truyền thông 4G LTE & MQTT (Quectel EC600N)
+## 6. Kiến trúc Truyền thông 4G LTE & MQTT (Quectel EC600N)
 
 Firmware tuân thủ 100% tài liệu quy chuẩn tích hợp MQTT tại `docs/README_FIRMWARE_MQTT.md`:
 
-### 5.1 Danh sách Topic MQTT
+### 6.1 Danh sách Topic MQTT
 
 | Topic | Hướng | QoS | Retain | Nội dung |
 |---|---|---|---|---|
 | `iot/devices/stm32_hvnn_test_01/status` | Publish | 1 | true | Báo trạng thái kết nối `online` khi vừa kết nối, hoặc `offline` qua LWT (Last Will & Testament) nếu mất sóng. |
 | `iot/devices/stm32_hvnn_test_01/data` | Publish | 1 | false | Bản tin Telemetry định kỳ chứa toàn bộ dữ liệu cảm biến thật (AHT30, 4 cảm biến đất, VPD, trạng thái bơm/van, lưu lượng tưới). |
-| `iot/devices/stm32_hvnn_test_01/events` | Publish | 1 | false | Báo sự kiện phản hồi sau thao tác điều khiển (ví dụ: `command_applied`, `pump_started`, `interlock_trip`). |
-| `iot/devices/stm32_hvnn_test_01/command`| Subscribe | 1 | false | Nhận lệnh điều khiển tức thời từ Web/App (bật/tắt bơm, mở van, đổi chế độ auto/manual). |
+| `iot/devices/stm32_hvnn_test_01/events` | Publish | 1 | false | Báo sự kiện phản hồi sau thao tác điều khiển (ví dụ: `command_applied`, `pump_started`, `sync_rtc`). |
+| `iot/devices/stm32_hvnn_test_01/command`| Subscribe | 1 | false | Nhận lệnh điều khiển tức thời từ Web/App (bật/tắt bơm, mở van, đổi chế độ auto/manual, sync_rtc). |
 | `iot/devices/stm32_hvnn_test_01/config` | Subscribe | 1 | true | Nhận thông số cấu hình tưới (ngưỡng ẩm đất, lịch tưới, thể tích tưới mục tiêu Lít, bù VPD). |
+| `iot/devices/stm32_hvnn_test_01/sync`   | Subscribe | 1 | false | Nhận đồng bộ thời gian thực cho RTC (Epoch/ISO) hoặc kích hoạt gửi Telemetry tức thì. |
+| `iot/devices/stm32_hvnn_test_01/time`   | Subscribe | 1 | false | Nhận giá trị thời gian chuẩn (Timestamp / ISO-8601) để cập nhật phần cứng RTC. |
 
-### 5.2 Cơ chế Chống Treo Modem 4G & Tránh Nghẽn Mạng
+### 6.2 Cơ chế Chống Treo Modem 4G & Tránh Nghẽn Mạng
 1. **Hàng đợi sự kiện bất đồng bộ (Circular FIFO Event Queue):**
    * Các sự kiện phản hồi khi nhận lệnh không publish trực tiếp trong ngắt nhận tin (tránh lỗi Re-entrancy gây treo modem).
    * Sự kiện được đẩy vào hàng đợi `s_event_queue` dung lượng `MAX_PENDING_EVENTS = 4`. Vòng lặp `main()` sẽ tuần tự lấy từng gói ra gửi lên MQTT an toàn. Nếu hàng đợi đầy, sự kiện cũ nhất sẽ tự động nhường chỗ cho sự kiện mới nhất.
@@ -142,14 +172,14 @@ Firmware tuân thủ 100% tài liệu quy chuẩn tích hợp MQTT tại `docs/R
 
 ---
 
-## 6. Hướng dẫn Biên dịch & Nạp Firmware
+## 7. Hướng dẫn Biên dịch & Nạp Firmware
 
-### 6.1 Yêu cầu công cụ
+### 7.1 Yêu cầu công cụ
 * Trình biên dịch: `arm-none-eabi-gcc` (phiên bản 10 trở lên).
 * Hệ thống sinh mã: `CMake` (tối thiểu 3.22) & `Ninja`.
 * Công cụ nạp: `STM32CubeProgrammer` hoặc `dfu-util`.
 
-### 6.2 Lệnh biên dịch
+### 7.2 Lệnh biên dịch
 Mở terminal tại thư mục gốc của project:
 ```powershell
 # Biên dịch phiên bản Debug
@@ -159,7 +189,7 @@ cmake --build firmware_stm32/build/Debug
 * File ELF: `firmware_stm32/build/Debug/firmware.elf`
 * File Binary: `firmware_stm32/build/Debug/firmware.bin`
 
-### 6.3 Hướng dẫn nạp firmware không cần bấm nút (Software DFU Jump)
+### 7.3 Hướng dẫn nạp firmware không cần bấm nút (Software DFU Jump)
 1. Cắm cáp Micro-USB từ board STM32 vào máy tính.
 2. Mở Serial Terminal (Baudrate 115200) kết nối tới cổng COM của board.
 3. Gõ lệnh:

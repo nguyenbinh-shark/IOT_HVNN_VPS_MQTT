@@ -9,9 +9,11 @@
 #include "ec600n.h"
 #include "aht30.h"
 #include "i2c.h"
+#include "rtc.h"
 #include "irrigation_ctrl.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <ctype.h>
 
 #define CLI_BUFFER_SIZE         64
@@ -138,6 +140,7 @@ static void print_help(void)
     ec600n_log("  normal  / run    : Chuyen sang CHE DO CHAY THAT (bat 4G EC600N, MQTT)\r\n");
     ec600n_log("  dfu     / boot   : Reboot sang CHE DO DFU BOOTLOADER de nap firmware\r\n");
     ec600n_log("  status           : Xem trang thai he thong, mode va cam bien\r\n");
+    ec600n_log("  time [val]       : Xem hoac set RTC ('time', 'time 1794531600' hoac 'time 2026-11-13 08:00:00')\r\n");
     ec600n_log("  reboot  / reset  : Khoi dong lai vi dieu khien (System Reset)\r\n");
     ec600n_log("  help    / ?      : Hien thi huong dan nay\r\n");
     ec600n_log("==================================================================\r\n\r\n");
@@ -148,6 +151,13 @@ static void print_status(void)
     ec600n_log("\r\n---------------------- SYSTEM STATUS ----------------------\r\n");
     ec600n_log(" Current Mode : %s\r\n", console_get_mode_name(g_current_mode));
     ec600n_log(" System Uptime: %lu ms\r\n", HAL_GetTick());
+
+    /* RTC status */
+    char rtc_buf[40];
+    rtc_get_iso_str(rtc_buf, sizeof(rtc_buf));
+    ec600n_log(" Hardware RTC : %s | Epoch: %lu | Synced: %s\r\n",
+               rtc_buf, (unsigned long)rtc_get_epoch(),
+               rtc_is_synced() ? "YES (Cloud Synced)" : "NO (Default/Running)");
 
     /* AHT30 status */
     float temp_c = 0.0f, rh_pct = 0.0f;
@@ -215,6 +225,40 @@ static void execute_command(const char *cmd_line)
     }
     else if (strcmp(cmd, "status") == 0) {
         print_status();
+    }
+    else if (strncmp(cmd, "time", 4) == 0) {
+        const char *arg = cmd + 4;
+        while (*arg && isspace((unsigned char)*arg)) arg++;
+        if (*arg == '\0') {
+            char iso[40];
+            rtc_get_iso_str(iso, sizeof(iso));
+            ec600n_log("[RTC] Current Time: %s | Epoch: %lu | Synced: %s\r\n",
+                       iso, (unsigned long)rtc_get_epoch(),
+                       rtc_is_synced() ? "YES (Cloud Synced)" : "NO (Default/Running)");
+        } else {
+            if (isdigit((unsigned char)*arg)) {
+                if (strchr(arg, '-') != NULL || strchr(arg, '/') != NULL) {
+                    if (rtc_set_iso(arg)) {
+                        char iso[40];
+                        rtc_get_iso_str(iso, sizeof(iso));
+                        ec600n_log("[RTC] Successfully set RTC to ISO: %s\r\n", iso);
+                    } else {
+                        ec600n_log("[RTC] Error parsing ISO time format. Expected: YYYY-MM-DD HH:MM:SS\r\n");
+                    }
+                } else {
+                    uint32_t ep = (uint32_t)strtoul(arg, NULL, 10);
+                    if (ep >= 1000000000 && rtc_set_epoch(ep, 7)) {
+                        char iso[40];
+                        rtc_get_iso_str(iso, sizeof(iso));
+                        ec600n_log("[RTC] Successfully set RTC from Epoch %lu -> %s\r\n", (unsigned long)ep, iso);
+                    } else {
+                        ec600n_log("[RTC] Invalid epoch value: '%s'\r\n", arg);
+                    }
+                }
+            } else {
+                ec600n_log("[RTC] Usage: 'time' OR 'time YYYY-MM-DD HH:MM:SS' OR 'time <epoch>'\r\n");
+            }
+        }
     }
     else if (strcmp(cmd, "reboot") == 0 || strcmp(cmd, "reset") == 0) {
         ec600n_log("[CLI] Rebooting MCU...\r\n");

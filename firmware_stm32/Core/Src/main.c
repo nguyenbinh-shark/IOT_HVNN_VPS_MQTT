@@ -21,6 +21,7 @@
 #include "adc.h"
 #include "dma.h"
 #include "i2c.h"
+#include "rtc.h"
 #include "usart.h"
 #include "usb_device.h"
 #include "gpio.h"
@@ -32,6 +33,9 @@
 #include "aht30.h"
 #include "console_cli.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -230,6 +234,116 @@ static void send_telemetry_publish(void)
   }
 }
 
+/* Helper to parse and apply time synchronization payload from MQTT */
+static bool process_time_sync_payload(const char *payload)
+{
+  if (payload == NULL || *payload == '\0') return false;
+
+  bool updated = false;
+
+  /* 1. If payload contains JSON object */
+  if (strchr(payload, '{') != NULL) {
+    /* If payload has action sync_rtc or other irrigation command */
+    irrigation_event_info_t ev;
+    memset(&ev, 0, sizeof(ev));
+    if (irrigation_handle_command(payload, &ev)) {
+      if (ev.type[0] != '\0') {
+        char event_buf[256];
+        uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), &ev);
+        if (ev_len > 0) {
+          enqueue_event(event_buf, ev_len);
+        }
+      }
+      return true;
+    }
+
+    /* Check for "epoch" or "timestamp" in JSON */
+    const char *p_epoch = strstr(payload, "\"epoch\"");
+    if (!p_epoch) p_epoch = strstr(payload, "\"timestamp\"");
+    if (p_epoch) {
+      const char *col = strchr(p_epoch, ':');
+      if (col) {
+        while (*col && !isdigit((unsigned char)*col) && *col != '-') col++;
+        if (isdigit((unsigned char)*col)) {
+          uint32_t ep = (uint32_t)strtoul(col, NULL, 10);
+          if (ep > 1000000000) {
+            updated = rtc_set_epoch(ep, 7);
+          }
+        }
+      }
+    }
+
+    /* Check for "iso" or "time" or "datetime" in JSON */
+    if (!updated) {
+      const char *p_iso = strstr(payload, "\"iso\"");
+      if (!p_iso) p_iso = strstr(payload, "\"time\"");
+      if (!p_iso) p_iso = strstr(payload, "\"datetime\"");
+      if (p_iso) {
+        const char *col = strchr(p_iso, ':');
+        if (col) {
+          const char *q1 = strchr(col, '\"');
+          if (q1) {
+            q1++;
+            const char *q2 = strchr(q1, '\"');
+            if (q2 && (q2 - q1) >= 19) {
+              char iso_str[64] = {0};
+              size_t copy_len = (size_t)(q2 - q1);
+              if (copy_len >= sizeof(iso_str)) copy_len = sizeof(iso_str) - 1;
+              memcpy(iso_str, q1, copy_len);
+              iso_str[copy_len] = '\0';
+              updated = rtc_set_iso(iso_str);
+            }
+          }
+        }
+      }
+    }
+  } else {
+    /* 2. Plain text payload (raw epoch or ISO string) */
+    char clean[64];
+    size_t ci = 0;
+    for (size_t i = 0; payload[i] && ci + 1 < sizeof(clean); i++) {
+      if (payload[i] != '\"' && !isspace((unsigned char)payload[i])) {
+        clean[ci++] = payload[i];
+      }
+    }
+    clean[ci] = '\0';
+
+    if (isdigit((unsigned char)clean[0])) {
+      if (strchr(clean, '-') != NULL || strchr(clean, '/') != NULL) {
+        updated = rtc_set_iso(clean);
+      } else {
+        uint32_t ep = (uint32_t)strtoul(clean, NULL, 10);
+        if (ep > 1000000000) {
+          updated = rtc_set_epoch(ep, 7);
+        }
+      }
+    }
+  }
+
+  if (updated) {
+    char now_iso[40];
+    rtc_get_iso_str(now_iso, sizeof(now_iso));
+    ec600n_log("[APP RTC] Hardware RTC synchronized from MQTT: %s (Epoch %lu)\r\n",
+               now_iso, (unsigned long)rtc_get_epoch());
+
+    /* Enqueue sync_rtc confirmation event */
+    irrigation_event_info_t ev;
+    memset(&ev, 0, sizeof(ev));
+    strncpy(ev.type, "sync_rtc", sizeof(ev.type) - 1);
+    ev.row = 0;
+    strncpy(ev.reason, "Hardware RTC synced via MQTT topic", sizeof(ev.reason) - 1);
+    ev.has_reason = true;
+
+    char event_buf[256];
+    uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), &ev);
+    if (ev_len > 0) {
+      enqueue_event(event_buf, ev_len);
+    }
+  }
+
+  return updated;
+}
+
 /* Multi-Topic MQTT incoming message router (Non-blocking & Asynchronous) */
 static void on_mqtt_message_received(const char *topic, const uint8_t *payload, uint16_t len)
 {
@@ -267,8 +381,14 @@ static void on_mqtt_message_received(const char *topic, const uint8_t *payload, 
     irrigation_handle_config(json_buf);
     s_telemetry_requested = true;
   }
-  /* ROUTE 3: Optional On-demand telemetry sync request */
-  else if (strstr(topic, "sync") != NULL) {
+  /* ROUTE 3: Topic /sync or /time (Downlink: Hardware RTC Clock Synchronization) */
+  else if (strstr(topic, "/sync") != NULL || strstr(topic, "/time") != NULL ||
+           strstr(topic, "sync") != NULL || strstr(topic, "time") != NULL) {
+    if (process_time_sync_payload(json_buf)) {
+      ec600n_log("[APP RTC] Time sync successfully applied from '%s'\r\n", topic);
+    } else {
+      ec600n_log("[APP] Telemetry sync trigger received via '%s'\r\n", topic);
+    }
     s_telemetry_requested = true;
   }
 }
@@ -300,6 +420,8 @@ void ec600n_system_init(void)
   /* 3. Đăng ký các topic cần Subscribe */
   EC600N_Subscribe(EC600N_TOPIC_COMMAND, 1);
   EC600N_Subscribe(EC600N_TOPIC_CONFIG, 1);
+  EC600N_Subscribe(EC600N_TOPIC_SYNC, 1);
+  EC600N_Subscribe(EC600N_TOPIC_TIME, 1);
 }
 void blink()
 {
@@ -366,7 +488,7 @@ int main(void)
   MX_I2C1_Init();
   MX_USB_DEVICE_Init();
   MX_USART1_UART_Init();
-
+  MX_RTC_Init();
   /* USER CODE BEGIN 2 */
 
   /* Initialize AHT30 Temperature & Humidity sensor on I2C1 (PB6=SCL, PB7=SDA) */
@@ -447,6 +569,12 @@ int main(void)
         } else {
           ec600n_log("[AHT30 I2C1  ] Status: DISCONNECTED or I2C READ TIMEOUT\r\n");
         }
+
+        char rtc_now_str[40];
+        rtc_get_iso_str(rtc_now_str, sizeof(rtc_now_str));
+        ec600n_log("[RTC CLOCK   ] Time: %s | Epoch: %lu | Synced: %s\r\n",
+                   rtc_now_str, (unsigned long)rtc_get_epoch(),
+                   rtc_is_synced() ? "YES (Cloud Synced)" : "NO (Default/Running)");
         ec600n_log("--------------------------------------------------------------------------------\r\n");
 
         HAL_GPIO_TogglePin(LED_MCU_GPIO_Port, LED_MCU_Pin);
@@ -482,6 +610,15 @@ int main(void)
           initial_telemetry_sent = true;
           last_telemetry_tick = now;
           s_last_telemetry_sent_tick = now;
+
+          /* Try syncing RTC from cellular network clock if not already cloud-synced */
+          if (!rtc_is_synced()) {
+            ec600n_time_t nitz_time;
+            if (ec600n_get_time(&g_ec600n_dev, &nitz_time) == EC600N_OK) {
+              irrigation_sync_time_from_ec600n(&nitz_time);
+            }
+          }
+
           ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
           send_telemetry_publish();
         } else {
@@ -542,8 +679,9 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE|RCC_OSCILLATORTYPE_LSE;
   RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+  RCC_OscInitStruct.LSEState = RCC_LSE_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
   RCC_OscInitStruct.PLL.PLLM = 15;

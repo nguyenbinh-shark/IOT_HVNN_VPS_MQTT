@@ -62,21 +62,21 @@
 				{
 					"directoryIndex" : 1,
 					"id" : "STM32_Drivers::@768a070a0fe75716b479",
-					"jsonFile" : "target-STM32_Drivers-Debug-a0242b927002586aaf37.json",
+					"jsonFile" : "target-STM32_Drivers-Debug-d7cf895dd52b4981b8cb.json",
 					"name" : "STM32_Drivers",
 					"projectIndex" : 0
 				},
 				{
 					"directoryIndex" : 1,
 					"id" : "USB_Device_Library::@768a070a0fe75716b479",
-					"jsonFile" : "target-USB_Device_Library-Debug-828c632471789a4d6fc9.json",
+					"jsonFile" : "target-USB_Device_Library-Debug-5c0786bca787fa4cde35.json",
 					"name" : "USB_Device_Library",
 					"projectIndex" : 0
 				},
 				{
 					"directoryIndex" : 0,
 					"id" : "firmware::@6890427a1f51a3e7e1df",
-					"jsonFile" : "target-firmware-Debug-714d0d2181bbfbf4bbb7.json",
+					"jsonFile" : "target-firmware-Debug-e02ea8df118d7debc21d.json",
 					"name" : "firmware",
 					"projectIndex" : 0
 				}

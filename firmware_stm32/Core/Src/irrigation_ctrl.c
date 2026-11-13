@@ -7,6 +7,7 @@
   */
 
 #include "irrigation_ctrl.h"
+#include "rtc.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,11 +50,6 @@ static irrigation_config_t s_config = {
     .flowCalPulsesPerL = { 450, 450, 450 },
     .noFlowDelaySec    = 5
 };
-
-/* Timekeeping baseline */
-static uint32_t s_base_epoch = 1794531600; /* 2026-11-13T08:00:00+07:00 fallback */
-static uint32_t s_base_tick  = 0;
-static bool     s_time_synced = false;
 
 /* -------------------------------------------------------------------------- */
 /* Mode string helper                                                         */
@@ -107,8 +103,6 @@ void irrigation_init(void)
         s_system.rows[i].flow_lpm = 0.0f;
         s_system.rows[i].mode = ROW_MODE_IDLE;
     }
-
-    s_base_tick = HAL_GetTick();
 
     ec600n_log("[IRRIGATION] Initialized: Pump(PB4)=OFF, Valves(PB5,PB8,PB9)=OFF, Device='%s'\r\n",
                s_system.device_id);
@@ -382,87 +376,35 @@ void irrigation_step_physics(uint32_t delta_ms, const float soil_pct[4])
 /* -------------------------------------------------------------------------- */
 /* Time & RTC Clock Synchronization                                           */
 /* -------------------------------------------------------------------------- */
-static uint32_t get_current_epoch(void)
-{
-    uint32_t elapsed_sec = (HAL_GetTick() - s_base_tick) / 1000;
-    return s_base_epoch + elapsed_sec;
-}
-
 void irrigation_set_rtc_epoch(uint32_t epoch)
 {
-    s_base_epoch = epoch;
-    s_base_tick  = HAL_GetTick();
-    s_time_synced = true;
-    ec600n_log("[IRRIGATION RTC] Base epoch set to %lu\r\n", epoch);
+    rtc_set_epoch(epoch, 7);
+    ec600n_log("[IRRIGATION RTC] Hardware RTC synchronized to epoch %lu (UTC+7)\r\n", epoch);
 }
 
 void irrigation_set_rtc_iso(const char *iso_str)
 {
-    (void)iso_str;
+    if (rtc_set_iso(iso_str)) {
+        ec600n_log("[IRRIGATION RTC] Hardware RTC synchronized to ISO: %s\r\n", iso_str);
+    }
 }
 
 void irrigation_sync_time_from_ec600n(const ec600n_time_t *time)
 {
     if (time == NULL) return;
-
-    /* Approximate Unix epoch conversion */
-    uint32_t y = time->year;
-    uint32_t m = time->month;
-    uint32_t d = time->day;
-
-    /* Days since 1970 */
-    uint32_t days = (y - 1970) * 365 + ((y - 1969) / 4);
-    static const uint16_t days_before_month[13] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365};
-    days += days_before_month[m - 1];
-    if (m > 2 && (y % 4 == 0)) days += 1;
-    days += (d - 1);
-
-    uint32_t epoch = days * 86400 + time->hour * 3600 + time->minute * 60 + time->second;
-    /* Adjust timezone quarters to UTC */
-    epoch -= (time->tz_quarters * 15 * 60);
-
-    irrigation_set_rtc_epoch(epoch);
+    rtc_set_datetime(time->year, time->month, time->day,
+                     time->hour, time->minute, time->second);
+    ec600n_log("[IRRIGATION RTC] Hardware RTC set from EC600N cellular clock\r\n");
 }
 
 void irrigation_get_iso_timestamp(char *buf, size_t max_len)
 {
-    if (buf == NULL || max_len == 0) return;
-
-    /* Current time in UTC+7 (Vietnam) */
-    uint32_t ep = get_current_epoch() + (7 * 3600);
-    uint32_t sec = ep % 60;
-    uint32_t rem = ep / 60;
-    uint32_t min = rem % 60;
-    rem /= 60;
-    uint32_t hour = rem % 24;
-    uint32_t days = rem / 24;
-
-    /* Civil date calculation */
-    uint32_t l = days + 68569 + 2440588;
-    uint32_t n = (4 * l) / 146097;
-    l = l - (146097 * n + 3) / 4;
-    uint32_t i = (4000 * (l + 1)) / 1461001;
-    l = l - (1461 * i) / 4 + 31;
-    uint32_t j = (80 * l) / 2447;
-    uint32_t d = l - (2447 * j) / 80;
-    l = j / 11;
-    uint32_t m = j + 2 - (12 * l);
-    uint32_t y = 100 * (n - 49) + i + l;
-
-    snprintf(buf, max_len, "%04lu-%02lu-%02luT%02lu:%02lu:%02lu+07:00",
-             y, m, d, hour, min, sec);
+    rtc_get_iso_str(buf, max_len);
 }
 
 void irrigation_get_rtc_time_str(char *buf, size_t max_len)
 {
-    if (buf == NULL || max_len == 0) return;
-
-    uint32_t ep = get_current_epoch() + (7 * 3600);
-    uint32_t sec = ep % 60;
-    uint32_t min = (ep / 60) % 60;
-    uint32_t hour = (ep / 3600) % 24;
-
-    snprintf(buf, max_len, "%02lu:%02lu:%02lu", hour, min, sec);
+    rtc_get_time_str(buf, max_len);
 }
 
 /* -------------------------------------------------------------------------- */
