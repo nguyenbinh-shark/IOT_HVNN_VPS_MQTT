@@ -1,9 +1,14 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import Dashboard from "./dashboard";
+import App from "./App";
+import { ThemeLanguageProvider } from "./context/ThemeLanguageContext";
 import "./globals.css";
 
 const rootEl = document.getElementById("root");
 if (rootEl) {
-  createRoot(rootEl).render(<Dashboard userName="Công nhân Vận hành" staticMode />);
+  createRoot(rootEl).render(
+    <ThemeLanguageProvider>
+      <App />
+    </ThemeLanguageProvider>
+  );
 }

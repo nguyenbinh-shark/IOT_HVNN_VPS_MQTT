@@ -7,6 +7,7 @@ và PostgreSQL/Supabase với mã thiết bị linh hoạt (ví dụ: stm32_01 h
 import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy import (
     Boolean,
@@ -23,7 +24,12 @@ from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 load_dotenv()
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./tomato_mqtt.db")
+BASE_DIR = Path(__file__).resolve().parent
+_db_env = os.getenv("DATABASE_URL")
+if not _db_env or _db_env.strip() in ("sqlite:///./tomato_mqtt.db", "sqlite:///tomato_mqtt.db"):
+    DATABASE_URL = f"sqlite:///{((BASE_DIR / 'tomato_mqtt.db').as_posix())}"
+else:
+    DATABASE_URL = _db_env
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
@@ -45,7 +51,7 @@ class User(Base):
     id = Column(String(64), primary_key=True, default=new_id)
     email = Column(String(255), unique=True, nullable=False, index=True)
     name = Column(String(255), nullable=False)
-    role = Column(String(32), nullable=False, default="operator")
+    role = Column(String(32), nullable=False, default="guest")
     password_hash = Column(Text, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
@@ -53,6 +59,10 @@ class User(Base):
     devices = relationship("Device", back_populates="owner")
     commands = relationship("Command", back_populates="performer")
     schedules = relationship("Schedule", back_populates="performer")
+
+    @property
+    def username(self) -> str:
+        return self.email
 
 
 class Device(Base):
@@ -65,6 +75,7 @@ class Device(Base):
     status = Column(String(32), default="offline")
     last_seq = Column(Integer, default=0)
     last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    config_json = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now)
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
@@ -105,9 +116,12 @@ class TelemetryLog(Base):
     temperature_c = Column(Float, nullable=True)
     rh_pct = Column(Float, nullable=True)
     vpd_kpa = Column(Float, nullable=True)
-    rows_json = Column(Text, nullable=False)  # [{id, valve, daily_l}, ...]
+    rows_json = Column(Text, nullable=False)  # [{id, valve, daily_l, flow_lpm, mode}, ...]
     tank_ok = Column(Integer, nullable=False, default=1)
     pump_on = Column(Integer, nullable=False, default=0)
+    control_mode = Column(String(16), nullable=True, default="manual")
+    rssi_dbm = Column(Integer, nullable=True)
+    rtc_time = Column(String(32), nullable=True)
     source = Column(String(32), nullable=False, default="mqtt")
     cf_synced = Column(Boolean, nullable=False, default=False)
 
@@ -195,4 +209,20 @@ def get_db():
 
 
 def create_tables():
+    from sqlalchemy import inspect, text
+
     Base.metadata.create_all(bind=engine)
+    # Tự động bổ sung cột mới nếu file DB cũ đã tồn tại
+    inspector = inspect(engine)
+    migrations = {
+        "devices": [("config_json", "TEXT")],
+        "telemetry_logs": [("rssi_dbm", "INTEGER"), ("rtc_time", "VARCHAR(32)"), ("control_mode", "VARCHAR(16)")],
+    }
+    with engine.begin() as conn:
+        for table_name, cols in migrations.items():
+            if not inspector.has_table(table_name):
+                continue
+            existing = {c["name"] for c in inspector.get_columns(table_name)}
+            for col_name, col_type in cols:
+                if col_name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}"))

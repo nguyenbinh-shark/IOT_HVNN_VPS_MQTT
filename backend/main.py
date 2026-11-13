@@ -20,6 +20,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import inspect
 
 from api import router
+from drive_backup import router as drive_backup_router
 from auth import get_password_hash
 from bridge import broadcast_worker
 from db import Device, SessionLocal, User, create_tables, engine
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 
 def seed_initial_records():
-    """Khởi tạo thiết bị mặc định (stm32_01) và tài khoản admin nếu DB đang trống."""
+    """Khởi tạo thiết bị mặc định (stm32_01) và 3 tài khoản sẵn có: admin/user/guest."""
     db = SessionLocal()
     try:
         default_dev_id = os.getenv("DEFAULT_DEVICE_ID", "stm32_01").strip() or "stm32_01"
@@ -39,33 +40,48 @@ def seed_initial_records():
         if not db.get(Device, default_dev_id):
             db.add(Device(id=default_dev_id, name=default_dev_name, type="tomato_irrigation_3row", status="offline"))
 
-        if db.query(User).count() == 0:
-            admin_email = os.getenv("ADMIN_EMAIL", "admin@hvnn.edu.vn").strip()
-            admin_name = os.getenv("ADMIN_NAME", "Admin Vận Hành").strip()
-            env_pass = os.getenv("ADMIN_INITIAL_PASSWORD", "").strip()
-            if not env_pass or env_pass.startswith("CHANGE_ME"):
-                env_pass = secrets.token_urlsafe(12)
-                logger.warning(
-                    "[INIT] Đã tạo tài khoản Admin lần đầu '%s' với mật khẩu ngẫu nhiên: %s (hãy đổi hoặc cấu hình .env!)",
-                    admin_email,
-                    env_pass,
+        preset_accounts = [
+            (os.getenv("ADMIN_USERNAME", "admin").strip() or "admin", "Quản trị (Admin)", "admin", os.getenv("ADMIN_PASSWORD", "1111")),
+            (os.getenv("USER_USERNAME", "user").strip() or "user", "Vận hành (User)", "user", os.getenv("USER_PASSWORD", "2222")),
+            (os.getenv("GUEST_USERNAME", "guest").strip() or "guest", "Khách (Guest)", "guest", os.getenv("GUEST_PASSWORD", "3333")),
+        ]
+        for uname, display_name, role_val, raw_pw in preset_accounts:
+            existing = db.query(User).filter(User.email == uname).first()
+            if not existing:
+                db.add(
+                    User(
+                        email=uname,
+                        name=display_name,
+                        role=role_val,
+                        password_hash=get_password_hash(raw_pw),
+                    )
                 )
-            else:
-                logger.info("[INIT] Đã khởi tạo tài khoản Admin '%s' từ cấu hình .env", admin_email)
-            db.add(
-                User(
-                    email=admin_email,
-                    name=admin_name,
-                    role="admin",
-                    password_hash=get_password_hash(env_pass),
-                )
-            )
+                logger.info("[INIT] Đã tạo tài khoản mặc định '%s' (bậc=%s)", uname, role_val)
+
         db.commit()
     except Exception as exc:
         db.rollback()
         logger.error("Lỗi khởi tạo dữ liệu mặc định: %s", exc)
     finally:
         db.close()
+
+
+async def daily_csv_backup_worker():
+    """Tác vụ chạy ngầm tự động sao lưu dữ liệu ra file CSV & Google Drive."""
+    while True:
+        try:
+            await asyncio.sleep(1800)  # Kiểm tra mỗi 30 phút
+            from csv_export import perform_daily_backup
+            from db import SessionLocal
+            with SessionLocal() as db:
+                res = perform_daily_backup(db)
+                if res.get("files_created"):
+                    logger.info(f"[Auto-Backup CSV] Đã tự động tạo {len(res['files_created'])} file CSV backup.")
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"[Auto-Backup CSV] Lỗi: {e}")
+            await asyncio.sleep(60)
 
 
 @asynccontextmanager
@@ -77,6 +93,7 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
     mqtt_handler.loop = loop
     worker_task = asyncio.create_task(broadcast_worker())
+    backup_task = asyncio.create_task(daily_csv_backup_worker())
 
     mqtt_handler.connect()
     logger.info("Hệ thống VPS MQTT + FastAPI đã sẵn sàng!")
@@ -85,6 +102,7 @@ async def lifespan(app: FastAPI):
 
     logger.info("Đang tắt hệ thống...")
     worker_task.cancel()
+    backup_task.cancel()
     mqtt_handler.disconnect()
     logger.info("Đã tắt an toàn.")
 
@@ -106,6 +124,7 @@ app.add_middleware(
 )
 
 app.include_router(router)
+app.include_router(drive_backup_router)
 templates = Jinja2Templates(directory="templates")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -166,7 +185,10 @@ def backend_status_page():
 def root():
     index_file = STATIC_DIR / "index.html"
     if index_file.is_file():
-        return FileResponse(str(index_file))
+        return FileResponse(
+            str(index_file),
+            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+        )
     return backend_status_page()
 
 

@@ -14,6 +14,7 @@ from typing import Optional
 
 import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
+from sqlalchemy import desc
 
 from bridge import data_queue
 from db import Alert, Device, EventLog, History, SensorData, SessionLocal, TelemetryLog
@@ -236,12 +237,24 @@ class MQTTHandler:
         vpd_kpa = data.get("vpd_kpa")
         tank_ok = 1 if data.get("tank_ok", True) in (True, 1, "1", "true") else 0
         pump_on = 1 if data.get("pump_on", False) in (True, 1, "1", "true") else 0
+        mode_raw = str(data.get("control_mode") or "manual").strip().lower()
+        control_mode = "auto" if mode_raw == "auto" else "manual"
+        rssi_raw = data.get("rssi_dbm")
+        rssi_dbm = int(rssi_raw) if isinstance(rssi_raw, (int, float)) else None
+        rtc_raw = data.get("rtc_time")
+        rtc_time = str(rtc_raw).strip() if rtc_raw else None
         seq = int(data.get("seq", 0) or 0)
         recorded_at = str(data.get("recorded_at") or now_iso)
 
         db = SessionLocal()
         try:
             dev = self._ensure_device(db, device_id)
+            prev_tank = (
+                db.query(TelemetryLog.tank_ok)
+                .filter(TelemetryLog.device_id == device_id)
+                .order_by(desc(TelemetryLog.id))
+                .first()
+            )
             dev.status = "online"
             dev.last_seen_at = now_dt
             if seq > (dev.last_seq or 0):
@@ -259,6 +272,9 @@ class MQTTHandler:
                 rows_json=json.dumps(rows),
                 tank_ok=tank_ok,
                 pump_on=pump_on,
+                control_mode=control_mode,
+                rssi_dbm=rssi_dbm,
+                rtc_time=rtc_time,
                 source="mqtt",
             )
             db.add(log)
@@ -270,13 +286,17 @@ class MQTTHandler:
                 self._upsert_sensor(db, device_id, "humidity", float(rh_pct), None, "%")
             if isinstance(vpd_kpa, (int, float)):
                 self._upsert_sensor(db, device_id, "vpd", float(vpd_kpa), None, "kPa")
+            if rssi_dbm is not None:
+                self._upsert_sensor(db, device_id, "rssi_dbm", float(rssi_dbm), None, "dBm")
             self._upsert_sensor(db, device_id, "tank_ok", float(tank_ok), "OK" if tank_ok else "EMPTY", "bool")
             self._upsert_sensor(db, device_id, "pump_on", float(pump_on), "ON" if pump_on else "OFF", "bool")
+            self._upsert_sensor(db, device_id, "control_mode", 1.0 if control_mode == "auto" else 0.0, control_mode.upper(), "mode")
             for idx, val in enumerate(soil[:4]):
                 if isinstance(val, (int, float)):
                     self._upsert_sensor(db, device_id, f"soil_s{idx + 1}", float(val), None, "%")
 
-            if tank_ok == 0:
+            # Chỉ tạo cảnh báo bồn cạn khi chuyển trạng thái (tránh spam mỗi chu kỳ telemetry)
+            if tank_ok == 0 and (prev_tank is None or prev_tank[0] != 0):
                 db.add(
                     Alert(
                         device_id=device_id,
@@ -296,9 +316,12 @@ class MQTTHandler:
                 "rows": rows[:3],
                 "tank_ok": bool(tank_ok),
                 "pump_on": bool(pump_on),
+                "control_mode": control_mode,
                 "temp_c": temp_c,
                 "rh_pct": rh_pct,
                 "vpd_kpa": vpd_kpa,
+                "rssi_dbm": rssi_dbm,
+                "rtc_time": rtc_time,
             }
 
             if self.loop:
@@ -321,6 +344,9 @@ class MQTTHandler:
                             "rows_json": log.rows_json,
                             "tank_ok": tank_ok,
                             "pump_on": pump_on,
+                            "control_mode": control_mode,
+                            "rssi_dbm": rssi_dbm,
+                            "rtc_time": rtc_time,
                         },
                         "cf_payload": cf_payload,
                         "timestamp": now_iso,
@@ -358,12 +384,18 @@ class MQTTHandler:
             )
             db.add(ev)
 
-            if ev_type.startswith("ERROR_") or ev_type == "tank_empty":
+            reason_str = (
+                detail.get("reason")
+                if isinstance(detail, dict)
+                else (detail if isinstance(detail, str) else None)
+            )
+            if ev_type.startswith("ERROR_") or ev_type in ("tank_empty", "max_time", "sensor_fault"):
+                msg_text = reason_str or f"Sự cố {ev_type} tại hàng {row_id or '-'}"
                 db.add(
                     Alert(
                         device_id=device_id,
                         type=ev_type,
-                        message=f"Sự cố {ev_type} tại hàng {row_id or '-'}",
+                        message=msg_text,
                     )
                 )
 
@@ -393,6 +425,7 @@ class MQTTHandler:
                             "row": row_id,
                             "type": ev_type,
                             "liters": liters,
+                            "reason": reason_str,
                         },
                         "cf_payload": cf_payload,
                         "timestamp": now_iso,

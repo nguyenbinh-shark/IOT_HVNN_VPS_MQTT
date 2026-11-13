@@ -13,6 +13,7 @@ import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from db import User, get_db
@@ -67,8 +68,18 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return jwt.encode(to_encode, get_jwt_secret(), algorithm=ALGORITHM)
 
 
-def authenticate_user(db: Session, email: str, password: str) -> Optional[User]:
-    user = db.query(User).filter(User.email == email).first()
+def authenticate_user(db: Session, identifier: str, password: str) -> Optional[User]:
+    """Xác thực bằng tên đăng nhập (hoặc email cũ; hỗ trợ gõ 'gues' như 'guest')."""
+    ident = (identifier or "").strip().lower()
+    if not ident:
+        return None
+    user = db.query(User).filter(func.lower(User.email) == ident).first()
+    if not user and ident == "gues":
+        user = db.query(User).filter(func.lower(User.email) == "guest").first()
+    if not user and "@" not in ident:
+        matches = db.query(User).filter(func.lower(User.email).like(f"{ident}@%")).all()
+        if len(matches) == 1:
+            user = matches[0]
     if not user:
         return None
     if not verify_password(password, user.password_hash):
@@ -105,4 +116,39 @@ def get_current_user(
 def get_current_active_user(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> User:
+    return current_user
+
+
+VALID_ROLES = ("admin", "user", "guest")
+
+
+def normalize_role(role: Optional[str]) -> str:
+    """Chuẩn hóa bậc tài khoản về admin / user / guest (tương thích dữ liệu cũ 'operator')."""
+    val = (role or "").strip().lower()
+    if val == "admin":
+        return "admin"
+    if val in ("user", "operator"):
+        return "user"
+    return "guest"
+
+
+def require_operator_or_admin(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+) -> User:
+    if normalize_role(current_user.role) not in ("admin", "user"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản bậc Guest chỉ có quyền xem, không thể điều khiển thiết bị.",
+        )
+    return current_user
+
+
+def require_admin(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+) -> User:
+    if normalize_role(current_user.role) != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Chỉ tài khoản bậc Admin mới có quyền thực hiện thao tác này.",
+        )
     return current_user

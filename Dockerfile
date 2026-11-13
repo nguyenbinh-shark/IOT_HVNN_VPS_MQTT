@@ -23,6 +23,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_PORT=10000 \
     DATABASE_URL=sqlite:////app/data/tomato_mqtt.db
 
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 

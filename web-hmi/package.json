@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build --outDir dist --emptyOutDir",
-    "build:vps": "vite build --outDir ../backend/static --emptyOutDir",
+    "build:vps": "vite build --mode vps --outDir ../backend/static --emptyOutDir",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
