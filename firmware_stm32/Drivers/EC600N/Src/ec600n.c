@@ -303,8 +303,17 @@ static void resubscribe_all_topics(void)
 /* -------------------------------------------------------------------------- */
 void EC600N_Init(void)
 {
+    /* Preserve previously registered callback and subscriptions across Init */
+    ec600n_mqtt_recv_cb_t saved_mqtt_cb = g_ec600n_dev.mqtt_recv_cb;
+    uint8_t               saved_sub_cnt = g_ec600n_dev.sub_count;
+    ec600n_sub_entry_t    saved_sub_topics[EC600N_MAX_SUB_TOPICS];
+    memcpy(saved_sub_topics, g_ec600n_dev.sub_topics, sizeof(saved_sub_topics));
+
     memset(&g_ec600n_dev, 0, sizeof(ec600n_device_t));
     g_ec600n_dev.huart = &huart1;
+    g_ec600n_dev.mqtt_recv_cb = saved_mqtt_cb;
+    g_ec600n_dev.sub_count    = saved_sub_cnt;
+    memcpy(g_ec600n_dev.sub_topics, saved_sub_topics, sizeof(saved_sub_topics));
 
     ec600n_log("\r\n==============================================\r\n");
     ec600n_log("   Quectel EC600N Driver (TESTED_EC600N_DEBUG)  \r\n");
@@ -319,6 +328,11 @@ void EC600N_Init(void)
     /* 3. MQTT Client initialization */
     ec600n_mqtt_init();
     ec600n_mqtt_set_status_cb(on_mqtt_connection_status);
+
+    /* Restore MQTT receive callback in mqtt submodule */
+    if (saved_mqtt_cb) {
+        ec600n_mqtt_set_recv_cb(saved_mqtt_cb);
+    }
 
     /* 4. Start state machine at BOOT_WAIT */
     s_at_retry_count = 0;

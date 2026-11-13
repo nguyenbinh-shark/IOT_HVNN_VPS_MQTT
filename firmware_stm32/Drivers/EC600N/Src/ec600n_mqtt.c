@@ -133,7 +133,18 @@ static void on_urc_qmtrecv(const char *line, void *user_data)
     strncpy(topic, first_quote + 1, topic_len);
     topic[topic_len] = '\0';
 
-    /* Parse payload */
+    /* Priority 1: Check for JSON payload enclosed in '{' ... '}' */
+    const char *json_start = strchr(second_quote + 1, '{');
+    const char *json_end = strrchr(second_quote + 1, '}');
+    if (json_start && json_end && json_end >= json_start) {
+        size_t payload_len = (json_end - json_start) + 1;
+        if (g_ec600n_mqtt.recv_cb) {
+            g_ec600n_mqtt.recv_cb(topic, (const uint8_t *)json_start, (uint16_t)payload_len);
+        }
+        return;
+    }
+
+    /* Priority 2: Parse payload between quotes after topic */
     const char *remainder = second_quote + 1;
     const char *third_quote = strchr(remainder, '\"');
     if (third_quote) {
@@ -147,7 +158,7 @@ static void on_urc_qmtrecv(const char *line, void *user_data)
         }
     }
 
-    /* Fallback if payload length is between quotes */
+    /* Priority 3: Fallback if payload length is specified: +QMTRECV: <id>,<msgid>,"<topic>",<len>,"<payload>" */
     const char *comma = strchr(remainder, ',');
     if (comma) {
         uint16_t plen = (uint16_t)atoi(comma + 1);

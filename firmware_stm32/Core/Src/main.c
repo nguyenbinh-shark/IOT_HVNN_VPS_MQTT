@@ -61,7 +61,7 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-#define TELEMETRY_INTERVAL_MS     60000   /* 60 seconds interval as recommended in README_FIRMWARE_MQTT.md */
+#define TELEMETRY_INTERVAL_MS     10000   /* 10 seconds interval as requested */
 
 /* Helper to read analog moisture sensor from ADC1 */
 static uint16_t read_soil_moisture_raw(uint32_t channel)
@@ -183,16 +183,31 @@ static void on_sms_received(uint8_t index)
  */
 void ec600n_system_init(void)
 {
-  /* 1. Register callbacks */
+  /* 1. Khởi tạo modem và bộ thư viện MQTT trước */
+  EC600N_Init();
+
+  /* 2. Đăng ký các Callback SAU KHI INIT để không bị memset xóa mất */
   EC600N_SetMQTTRecvCallback(on_mqtt_message_received);
   ec600n_set_sms_recv_cb(&g_ec600n_dev, on_sms_received);
 
-  /* 2. Register multi-topics to subscribe */
+  /* 3. Đăng ký các topic cần Subscribe */
   EC600N_Subscribe(EC600N_TOPIC_COMMAND, 1);
   EC600N_Subscribe(EC600N_TOPIC_CONFIG, 1);
-
-  /* 3. Start state machine initialization */
-  EC600N_Init();
+}
+void blink()
+{
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
 }
 /* USER CODE END 0 */
 
@@ -231,9 +246,14 @@ int main(void)
   MX_I2C2_Init();
   MX_I2C3_Init();
   MX_USB_DEVICE_Init();
+
+  HAL_Delay(5000);
+  blink();
+
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
   HAL_Delay(5000);
+  blink();
   ec600n_log("\r\n==============================================\r\n");
   ec600n_log("   STM32F401 + Quectel EC600N 4G LTE System    \r\n");
   ec600n_log("==============================================\r\n");

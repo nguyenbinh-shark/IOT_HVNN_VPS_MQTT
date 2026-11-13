@@ -178,6 +178,8 @@ static void handle_parsed_line(const char *line)
 void ec600n_parser_process(void)
 {
     uint8_t b;
+    static bool s_in_qmtrecv = false;
+
     while (ec600n_uart_pop(&b)) {
         /* Prompt '>' detection for data entry commands (no newline) */
         if (b == '>' && g_ec600n_parser.waiting_response &&
@@ -186,6 +188,7 @@ void ec600n_parser_process(void)
             g_ec600n_parser.cmd_status = EC600N_OK;
             g_ec600n_parser.waiting_response = false;
             g_ec600n_parser.line_len = 0;
+            s_in_qmtrecv = false;
             continue;
         }
 
@@ -196,8 +199,33 @@ void ec600n_parser_process(void)
         if (b == '\n') {
             if (g_ec600n_parser.line_len > 0) {
                 g_ec600n_parser.line_buf[g_ec600n_parser.line_len] = '\0';
-                handle_parsed_line(g_ec600n_parser.line_buf);
-                g_ec600n_parser.line_len = 0;
+
+                /* Check if this is the start of an MQTT receive URC */
+                if (strncmp(g_ec600n_parser.line_buf, "+QMTRECV:", 9) == 0) {
+                    /* Check if the line already closed JSON '}' */
+                    const char *has_brace_open = strchr(g_ec600n_parser.line_buf, '{');
+                    const char *has_brace_close = strrchr(g_ec600n_parser.line_buf, '}');
+
+                    if (has_brace_open && !has_brace_close) {
+                        /* JSON is split across multiple lines -> keep buffer, continue accumulating */
+                        s_in_qmtrecv = true;
+                    } else {
+                        handle_parsed_line(g_ec600n_parser.line_buf);
+                        g_ec600n_parser.line_len = 0;
+                        s_in_qmtrecv = false;
+                    }
+                } else if (s_in_qmtrecv) {
+                    /* In progress of multiline JSON accumulation */
+                    const char *has_brace_close = strrchr(g_ec600n_parser.line_buf, '}');
+                    if (has_brace_close) {
+                        handle_parsed_line(g_ec600n_parser.line_buf);
+                        g_ec600n_parser.line_len = 0;
+                        s_in_qmtrecv = false;
+                    }
+                } else {
+                    handle_parsed_line(g_ec600n_parser.line_buf);
+                    g_ec600n_parser.line_len = 0;
+                }
             }
         } else {
             if (g_ec600n_parser.line_len < EC600N_LINE_BUFFER_SIZE - 1) {
@@ -207,6 +235,7 @@ void ec600n_parser_process(void)
                 g_ec600n_parser.line_buf[g_ec600n_parser.line_len] = '\0';
                 handle_parsed_line(g_ec600n_parser.line_buf);
                 g_ec600n_parser.line_len = 0;
+                s_in_qmtrecv = false;
             }
         }
     }

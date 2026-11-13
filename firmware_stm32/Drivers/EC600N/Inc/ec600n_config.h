@@ -49,10 +49,10 @@ extern "C" {
 #define EC600N_MQTT_BROKER_PORT         8883    /* Secure MQTTS port */
 #define EC600N_DEVICE_ID                "stm32_hvnn_test_01"
 #define EC600N_MQTT_CLIENT_ID           "ec600n_" EC600N_DEVICE_ID
-// #define EC600N_MQTT_USERNAME            "STM32F4"
-#define EC600N_MQTT_USERNAME            "tomato"
-// #define EC600N_MQTT_PASSWORD            "1"
-#define EC600N_MQTT_PASSWORD            "tomato"
+#define EC600N_MQTT_USERNAME            "STM32F4"
+// #define EC600N_MQTT_USERNAME            "tomato"
+#define EC600N_MQTT_PASSWORD            "1"
+// #define EC600N_MQTT_PASSWORD            "tomato"
 #define EC600N_MQTT_KEEPALIVE_SEC       60      /* Keepalive interval 60s */
 #define EC600N_MQTT_VERSION             4       /* 4 = MQTT 3.1.1 */
 #define EC600N_MQTT_SSL_ENABLE          1       /* 1 = Enable SSL for MQTT client */
@@ -78,11 +78,11 @@ extern "C" {
 /* -------------------------------------------------------------------------- */
 /* Buffer Sizes & Internal Limits (Section 13)                                */
 /* -------------------------------------------------------------------------- */
-#define EC600N_DMA_RX_BUFFER_SIZE       1024    /* Hardware DMA RX buffer size */
-#define EC600N_DMA_TX_BUFFER_SIZE       1024    /* Hardware DMA TX buffer size (enables large JSON payloads) */
-#define EC600N_RING_BUFFER_SIZE         2048    /* Software circular FIFO ring buffer */
-#define EC600N_LINE_BUFFER_SIZE         1024    /* Maximum length for a single AT response line */
-#define EC600N_CMD_RESP_BUFFER_SIZE     1024    /* Maximum buffer size for command responses */
+#define EC600N_DMA_RX_BUFFER_SIZE       2048    /* Hardware DMA RX buffer size */
+#define EC600N_DMA_TX_BUFFER_SIZE       2048    /* Hardware DMA TX buffer size (enables large JSON payloads) */
+#define EC600N_RING_BUFFER_SIZE         4096    /* Software circular FIFO ring buffer */
+#define EC600N_LINE_BUFFER_SIZE         2048    /* Maximum length for a single AT response line */
+#define EC600N_CMD_RESP_BUFFER_SIZE     2048    /* Maximum buffer size for command responses */
 #define EC600N_MAX_URC_HANDLERS         16      /* Maximum registered URC handlers */
 #define EC600N_MAX_SUB_TOPICS           8       /* Maximum concurrent subscribed topics */
 
