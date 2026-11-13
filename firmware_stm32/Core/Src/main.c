@@ -55,9 +55,9 @@
 /*   - 'status' : Xem trạng thái hiện tại của hệ thống và cảm biến           */
 /*   - 'help'   : Xem danh sách lệnh                                          */
 /* ========================================================================== */
-#define DEFAULT_BOOT_MODE         SYS_MODE_DEBUG  /* Chế độ mặc định khi khởi động */
+#define DEFAULT_BOOT_MODE         SYS_MODE_NORMAL  /* Chế độ mặc định khi khởi động */
 
-#define TELEMETRY_INTERVAL_MS     30000   /* 30 giây/lần gửi telemetry (có thể sửa thành 10000, 15000, 60000) */
+#define TELEMETRY_INTERVAL_MS     5000   /* 30 giây/lần gửi telemetry (có thể sửa thành 10000, 15000, 60000) */
 #define MIN_TELEMETRY_INTERVAL_MS 1500    /* Cooldown to bundle rapid state changes into next packet */
 #define MAX_PENDING_EVENTS        4
 /* USER CODE END PD */
@@ -303,18 +303,14 @@ void ec600n_system_init(void)
 }
 void blink()
 {
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);HAL_Delay(50);
-  HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_SET);HAL_Delay(50);
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port,LED_MCU_Pin,GPIO_PIN_RESET);
+  HAL_Delay(500);
+  for (uint32_t i = 0; i < 75; i++)
+  {
+      HAL_GPIO_TogglePin(LED_MCU_GPIO_Port, LED_MCU_Pin);
+      HAL_Delay(200);
+  }
+  HAL_GPIO_WritePin(LED_MCU_GPIO_Port,LED_MCU_Pin,GPIO_PIN_SET);
 }
 /* USER CODE END 0 */
 
@@ -372,11 +368,11 @@ int main(void)
   MX_USART1_UART_Init();
 
   /* USER CODE BEGIN 2 */
-  blink();
-  HAL_Delay(1000);
 
   /* Initialize AHT30 Temperature & Humidity sensor on I2C1 (PB6=SCL, PB7=SDA) */
   bool aht30_detected = aht30_init(&hi2c1);
+
+  blink();
 
   /* Initialize Irrigation Actuators & Safety Interlocks */
   irrigation_init();
@@ -461,6 +457,7 @@ int main(void)
       /* ------------------------------------------------------------------ */
       /* NORMAL / PRODUCTION MODE (EC600N 4G LTE + MQTT)                    */
       /* ------------------------------------------------------------------ */
+      HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);
       if (!s_ec600n_initialized) {
         ec600n_log("[APP] Initializing EC600N 4G LTE Modem...\r\n");
         ec600n_system_init();
