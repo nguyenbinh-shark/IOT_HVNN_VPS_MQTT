@@ -453,6 +453,14 @@ void EC600N_Process(void)
 
         /* Bước 7: Cấu hình APN (AT+QICSGP=1,1,"m-wap","","",0) */
         case EC600N_STATE_CONFIG_APN: {
+            /* If PDP context is already active (e.g. module remained powered when STM32 rebooted), reuse it! */
+            if (query_pdp_ip()) {
+                ec600n_log("[EC600N] PDP context already active (IP: %s), skipping APN config\r\n",
+                           g_ec600n_dev.net_info.ip_address);
+                transition_to_state(EC600N_STATE_CONFIG_TLS);
+                break;
+            }
+
             char cmd[128];
             snprintf(cmd, sizeof(cmd), "AT+QICSGP=%u,1,\"%s\",\"%s\",\"%s\",%u",
                      (unsigned int)EC600N_PDP_CONTEXT_ID,
@@ -464,17 +472,27 @@ void EC600N_Process(void)
                 ec600n_log("[EC600N] APN configured (%s)\r\n", EC600N_APN);
                 transition_to_state(EC600N_STATE_ACTIVATE_PDP);
             } else {
-                transition_to_state(EC600N_STATE_ERROR);
+                /* Even if AT+QICSGP errors, check if PDP is already active before failing */
+                if (query_pdp_ip()) {
+                    transition_to_state(EC600N_STATE_CONFIG_TLS);
+                } else {
+                    transition_to_state(EC600N_STATE_ERROR);
+                }
             }
             break;
         }
 
         /* Bước 8: Kích hoạt PDP bằng AT+QIACT=1 */
         case EC600N_STATE_ACTIVATE_PDP: {
+            if (query_pdp_ip()) {
+                ec600n_log("[EC600N] PDP already active (IP: %s)\r\n", g_ec600n_dev.net_info.ip_address);
+                transition_to_state(EC600N_STATE_CONFIG_TLS);
+                break;
+            }
             char cmd[32];
             snprintf(cmd, sizeof(cmd), "AT+QIACT=%u", (unsigned int)EC600N_PDP_CONTEXT_ID);
             ec600n_log("[EC600N] Activating PDP context...\r\n");
-            if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_PDP_ACT_TIMEOUT_MS) == EC600N_OK) {
+            if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_PDP_ACT_TIMEOUT_MS) == EC600N_OK || query_pdp_ip()) {
                 transition_to_state(EC600N_STATE_CHECK_IP);
             } else {
                 ec600n_log("[EC600N] PDP activation failed\r\n");
@@ -508,6 +526,9 @@ void EC600N_Process(void)
 
         /* Bước 11: Cấu hình MQTT (Section 6 & README_FIRMWARE_MQTT.md LWT) */
         case EC600N_STATE_CONFIG_MQTT:
+            /* Ensure any leftover MQTT socket from previous run is closed */
+            ec600n_parser_send_cmd("AT+QMTCLOSE=1", NULL, NULL, 0, 1000);
+
             if (ec600n_mqtt_cfg_params(EC600N_MQTT_CLIENT_IDX,
                                        EC600N_SSL_CTX_ID,
                                        EC600N_MQTT_VERSION,
@@ -537,7 +558,8 @@ void EC600N_Process(void)
                                         EC600N_MQTT_OPEN_TIMEOUT_MS) == EC600N_OK) {
                 transition_to_state(EC600N_STATE_MQTT_CONNECT);
             } else {
-                ec600n_log("[EC600N] Failed to open MQTT broker\r\n");
+                ec600n_log("[EC600N] Failed to open MQTT broker, cleaning socket...\r\n");
+                ec600n_parser_send_cmd("AT+QMTCLOSE=1", NULL, NULL, 0, 1000);
                 transition_to_state(EC600N_STATE_DISCONNECTED);
             }
             break;
@@ -581,10 +603,12 @@ void EC600N_Process(void)
 
         /* Normal Operation Loop */
         case EC600N_STATE_READY:
-            /* Periodic Signal Check every 30 seconds */
+            /* Periodic Signal Check every 30 seconds (only if modem is idle) */
             if (HAL_GetTick() - s_last_csq_tick >= 30000) {
-                s_last_csq_tick = HAL_GetTick();
-                query_signal_quality();
+                if (!g_ec600n_mqtt.pub_pending && !g_ec600n_parser.waiting_response) {
+                    s_last_csq_tick = HAL_GetTick();
+                    query_signal_quality();
+                }
             }
             break;
 

@@ -375,6 +375,11 @@ ec600n_err_t ec600n_mqtt_client_pub(uint8_t client_idx,
         return EC600N_ERR_NOT_READY;
     }
 
+    if (g_ec600n_mqtt.pub_pending) {
+        ec600n_log("[EC600N MQTT] Publish dropped: previous publish still pending\r\n");
+        return EC600N_ERR_BUSY;
+    }
+
     uint16_t msgid = (qos > 0) ? g_ec600n_mqtt.next_pub_msgid++ : 0;
     if (g_ec600n_mqtt.next_pub_msgid == 0) g_ec600n_mqtt.next_pub_msgid = 1;
 
@@ -387,15 +392,15 @@ ec600n_err_t ec600n_mqtt_client_pub(uint8_t client_idx,
     g_ec600n_mqtt.pub_msgid_expected = msgid;
 
     /* 1. Send AT+QMTPUBEX and wait for prompt '>' */
-    ec600n_err_t ret = ec600n_parser_send_cmd(cmd, ">", NULL, 0, 5000);
+    ec600n_err_t ret = ec600n_parser_send_cmd(cmd, ">", NULL, 0, 3000);
     if (ret != EC600N_OK) {
         g_ec600n_mqtt.pub_pending = false;
-        ec600n_log("[EC600N MQTT] Prompt '>' not received for publish\r\n");
+        ec600n_log("[EC600N MQTT] Prompt '>' not received for publish (err: %d)\r\n", ret);
         return ret;
     }
 
     /* 2. Send exactly length raw payload bytes */
-    ret = ec600n_parser_send_raw(payload, length, 5000);
+    ret = ec600n_parser_send_raw(payload, length, 3000);
     if (ret != EC600N_OK) {
         g_ec600n_mqtt.pub_pending = false;
         return ret;

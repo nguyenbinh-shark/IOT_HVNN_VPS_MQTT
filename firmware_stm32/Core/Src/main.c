@@ -29,6 +29,8 @@
 /* USER CODE BEGIN Includes */
 #include "ec600n.h"
 #include "irrigation_ctrl.h"
+#include "aht30.h"
+#include "console_cli.h"
 #include <stdio.h>
 /* USER CODE END Includes */
 
@@ -39,7 +41,25 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+/* ========================================================================== */
+/* DEFAULT BOOT MODE CONFIGURATION                                            */
+/* -------------------------------------------------------------------------- */
+/* Bạn có thể chọn chế độ mặc định khi vừa cấp nguồn:                        */
+/* - SYS_MODE_DEBUG : Khởi động ở chế độ Test cảm biến (tắt 4G, in qua USB)   */
+/* - SYS_MODE_NORMAL: Khởi động ở chế độ chạy thật 4G LTE + MQTT              */
+/* -------------------------------------------------------------------------- */
+/* LƯU Ý: Ở CẢ 2 CHẾ ĐỘ, BẠN CÓ THỂ GÕ LỆNH BẤT KỲ LÚC NÀO QUA CỔNG USB:    */
+/*   - 'debug'  : Chuyển sang chế độ test cảm biến                            */
+/*   - 'normal' : Chuyển sang chế độ chạy thật 4G MQTT                       */
+/*   - 'dfu'    : Khởi động lại vào chế độ nạp firmware USB DFU Bootloader    */
+/*   - 'status' : Xem trạng thái hiện tại của hệ thống và cảm biến           */
+/*   - 'help'   : Xem danh sách lệnh                                          */
+/* ========================================================================== */
+#define DEFAULT_BOOT_MODE         SYS_MODE_DEBUG  /* Chế độ mặc định khi khởi động */
 
+#define TELEMETRY_INTERVAL_MS     30000   /* 30 giây/lần gửi telemetry (có thể sửa thành 10000, 15000, 60000) */
+#define MIN_TELEMETRY_INTERVAL_MS 1500    /* Cooldown to bundle rapid state changes into next packet */
+#define MAX_PENDING_EVENTS        4
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -61,50 +81,139 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-#define TELEMETRY_INTERVAL_MS     10000   /* 10 seconds interval as requested */
+typedef struct {
+  char     json[256];
+  uint16_t len;
+} pending_event_t;
 
-/* Helper to read analog moisture sensor from ADC1 */
-static uint16_t read_soil_moisture_raw(uint32_t channel)
+static pending_event_t s_event_queue[MAX_PENDING_EVENTS];
+static uint8_t         s_event_q_head = 0;
+static uint8_t         s_event_q_tail = 0;
+static volatile bool   s_telemetry_requested = false;
+static uint32_t        s_last_telemetry_sent_tick = 0;
+
+static bool enqueue_event(const char *json, uint16_t len)
+{
+  uint8_t next = (s_event_q_head + 1) % MAX_PENDING_EVENTS;
+  if (next == s_event_q_tail) {
+    /* Queue full: drop oldest event to keep room for latest state */
+    s_event_q_tail = (s_event_q_tail + 1) % MAX_PENDING_EVENTS;
+  }
+  if (len >= sizeof(s_event_queue[0].json)) {
+    len = sizeof(s_event_queue[0].json) - 1;
+  }
+  memcpy(s_event_queue[s_event_q_head].json, json, len);
+  s_event_queue[s_event_q_head].json[len] = '\0';
+  s_event_queue[s_event_q_head].len = len;
+  s_event_q_head = next;
+  return true;
+}
+
+static bool dequeue_event(pending_event_t *out)
+{
+  if (s_event_q_head == s_event_q_tail) {
+    return false;
+  }
+  *out = s_event_queue[s_event_q_tail];
+  s_event_q_tail = (s_event_q_tail + 1) % MAX_PENDING_EVENTS;
+  return true;
+}
+
+/* Sort helper for 16-sample array (Insertion sort) */
+static void sort_u16(uint16_t *arr, uint8_t n)
+{
+  for (uint8_t i = 1; i < n; i++) {
+    uint16_t key = arr[i];
+    int j = i - 1;
+    while (j >= 0 && arr[j] > key) {
+      arr[j + 1] = arr[j];
+      j--;
+    }
+    arr[j + 1] = key;
+  }
+}
+
+/* Helper to read analog moisture sensor from ADC1 with 16-sample trimmed average filter */
+static uint16_t read_soil_moisture_filtered_raw(uint32_t channel)
 {
   ADC_ChannelConfTypeDef sConfig = {0};
   sConfig.Channel = channel;
   sConfig.Rank = 1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_28CYCLES;
+  sConfig.SamplingTime = ADC_SAMPLETIME_84CYCLES; /* 84 cycles for analog capacitor settling */
   HAL_ADC_ConfigChannel(&hadc1, &sConfig);
-  HAL_ADC_Start(&hadc1);
-  HAL_ADC_PollForConversion(&hadc1, 10);
-  uint16_t val = (uint16_t)HAL_ADC_GetValue(&hadc1);
-  HAL_ADC_Stop(&hadc1);
-  return val;
+
+  #define ADC_SAMPLE_COUNT 16
+  uint16_t samples[ADC_SAMPLE_COUNT];
+
+  for (uint8_t i = 0; i < ADC_SAMPLE_COUNT; i++) {
+    HAL_ADC_Start(&hadc1);
+    HAL_ADC_PollForConversion(&hadc1, 10);
+    samples[i] = (uint16_t)HAL_ADC_GetValue(&hadc1);
+    HAL_ADC_Stop(&hadc1);
+    for (volatile int d = 0; d < 200; d++);
+  }
+
+  /* Sort samples in ascending order */
+  sort_u16(samples, ADC_SAMPLE_COUNT);
+
+  /* Trim 2 lowest & 2 highest outliers, average middle 12 */
+  uint32_t sum = 0;
+  for (uint8_t i = 2; i < ADC_SAMPLE_COUNT - 2; i++) {
+    sum += samples[i];
+  }
+  return (uint16_t)(sum / (ADC_SAMPLE_COUNT - 4));
 }
 
-/* Helper to read all 4 soil sensors and calculate calibrated percentages */
+/* Helper to read all 4 soil sensors, calculate percentages, and apply EMA low-pass filter */
 static void read_all_soil_moisture_pct(float soil_pct[4])
 {
-  uint16_t raw0 = read_soil_moisture_raw(ADC_CHANNEL_0); /* PA0: B-1 */
-  uint16_t raw1 = read_soil_moisture_raw(ADC_CHANNEL_1); /* PA1: B-3 */
-  uint16_t raw2 = read_soil_moisture_raw(ADC_CHANNEL_2); /* PA2: C-1 */
-  uint16_t raw3 = read_soil_moisture_raw(ADC_CHANNEL_3); /* PA3: C-3 */
+  static float s_ema_soil_pct[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
 
-  soil_pct[0] = irrigation_calc_soil_pct(0, raw0);
-  soil_pct[1] = irrigation_calc_soil_pct(1, raw1);
-  soil_pct[2] = irrigation_calc_soil_pct(2, raw2);
-  soil_pct[3] = irrigation_calc_soil_pct(3, raw3);
+  for (uint8_t i = 0; i < 4; i++) {
+    uint32_t channel = (i == 0) ? ADC_CHANNEL_0 :
+                       (i == 1) ? ADC_CHANNEL_1 :
+                       (i == 2) ? ADC_CHANNEL_2 : ADC_CHANNEL_3;
+    uint16_t raw = read_soil_moisture_filtered_raw(channel);
+    float instant_pct = irrigation_calc_soil_pct(i, raw);
+
+    if (s_ema_soil_pct[i] < 0.0f) {
+      s_ema_soil_pct[i] = instant_pct;
+    } else {
+      /* Exponential Moving Average: 30% new, 70% smoothed */
+      s_ema_soil_pct[i] = (0.30f * instant_pct) + (0.70f * s_ema_soil_pct[i]);
+    }
+    soil_pct[i] = s_ema_soil_pct[i];
+  }
+}
+
+/* Helper for debug mode: read both raw ADC and filtered % */
+static void read_all_soil_sensors_debug(uint16_t raw_out[4], float pct_out[4])
+{
+  raw_out[0] = read_soil_moisture_filtered_raw(ADC_CHANNEL_0);
+  raw_out[1] = read_soil_moisture_filtered_raw(ADC_CHANNEL_1);
+  raw_out[2] = read_soil_moisture_filtered_raw(ADC_CHANNEL_2);
+  raw_out[3] = read_soil_moisture_filtered_raw(ADC_CHANNEL_3);
+
+  read_all_soil_moisture_pct(pct_out);
 }
 
 /* Send Telemetry packet matching README_FIRMWARE_MQTT.md Section 4 */
 static void send_telemetry_publish(void)
 {
-  if (!EC600N_IsMQTTConnected()) {
+  if (!EC600N_IsMQTTConnected() || !EC600N_IsReady()) {
     return; /* 4G LTE or MQTT not ready yet */
   }
 
   float soil_pct[4];
   read_all_soil_moisture_pct(soil_pct);
 
-  /* Default environmental readings (from SHT31 or ambient baseline) */
+  /* Read real temperature & humidity from AHT30 via I2C1 (with fallback if sensor disconnected) */
   float temp_c = 29.4f;
   float rh_pct = 71.0f;
+  if (!aht30_read(&hi2c1, &temp_c, &rh_pct)) {
+    temp_c = 29.4f;
+    rh_pct = 71.0f;
+  }
   int16_t rssi = EC600N_GetRssiDbm();
 
   char telemetry_buf[640];
@@ -121,7 +230,7 @@ static void send_telemetry_publish(void)
   }
 }
 
-/* Multi-Topic MQTT incoming message router */
+/* Multi-Topic MQTT incoming message router (Non-blocking & Asynchronous) */
 static void on_mqtt_message_received(const char *topic, const uint8_t *payload, uint16_t len)
 {
   ec600n_log("[APP] MQTT Recv on topic '%s': %.*s\r\n", topic, len, payload);
@@ -140,29 +249,27 @@ static void on_mqtt_message_received(const char *topic, const uint8_t *payload, 
     memset(&ev, 0, sizeof(ev));
 
     if (irrigation_handle_command(json_buf, &ev)) {
-      /* If command triggered an event, publish to /events */
+      /* If command triggered an event, enqueue it for serialized publish by main loop */
       if (ev.type[0] != '\0') {
         char event_buf[256];
         uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), &ev);
         if (ev_len > 0) {
-          ec600n_log("[APP] Event -> '%s': %s\r\n", EC600N_TOPIC_EVENTS, event_buf);
-          EC600N_PublishEx(EC600N_TOPIC_EVENTS, (const uint8_t *)event_buf, ev_len, 1, 0);
+          enqueue_event(event_buf, ev_len);
         }
       }
 
-      /* CRITICAL: Immediately send back updated telemetry so Web HMI reflects state in real time! */
-      send_telemetry_publish();
+      /* Request immediate state telemetry update (handled asynchronously in main loop) */
+      s_telemetry_requested = true;
     }
   }
   /* ROUTE 2: Topic /config (Downlink: Configuration object with retain=true) */
   else if (strstr(topic, "/config") != NULL || strstr(topic, "config") != NULL) {
     irrigation_handle_config(json_buf);
-    /* Reflect updated settings in next telemetry */
-    send_telemetry_publish();
+    s_telemetry_requested = true;
   }
   /* ROUTE 3: Optional On-demand telemetry sync request */
   else if (strstr(topic, "sync") != NULL) {
-    send_telemetry_publish();
+    s_telemetry_requested = true;
   }
 }
 
@@ -219,7 +326,25 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
+  /* Check if DFU Bootloader was requested via CLI command */
+  RCC->APB1ENR |= RCC_APB1ENR_PWREN;
+  PWR->CR |= PWR_CR_DBP;
+  if (RTC->BKP0R == DFU_BOOT_MAGIC_WORD || DFU_RAM_FLAG == DFU_BOOT_MAGIC_WORD) {
+    RTC->BKP0R = 0;
+    DFU_RAM_FLAG = 0;
+    PWR->CR &= ~PWR_CR_DBP;
 
+    /* Remap System Memory (0x1FFF0000) to 0x00000000 */
+    RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;
+    SYSCFG->MEMRMP = 0x01;
+
+    /* Jump to ST System Memory Bootloader (USB DFU) */
+    uint32_t boot_addr = 0x1FFF0000;
+    __set_MSP(*(volatile uint32_t *)boot_addr);
+    void (*SysMemBootJump)(void) = (void (*)(void)) (*(volatile uint32_t *)(boot_addr + 4));
+    SysMemBootJump();
+    while (1);
+  }
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -243,87 +368,157 @@ int main(void)
   MX_DMA_Init();
   MX_ADC1_Init();
   MX_I2C1_Init();
-  MX_I2C2_Init();
-  MX_I2C3_Init();
   MX_USB_DEVICE_Init();
-
-  HAL_Delay(5000);
-  blink();
-
   MX_USART1_UART_Init();
-  /* USER CODE BEGIN 2 */
-  HAL_Delay(5000);
-  blink();
-  ec600n_log("\r\n==============================================\r\n");
-  ec600n_log("   STM32F401 + Quectel EC600N 4G LTE System    \r\n");
-  ec600n_log("==============================================\r\n");
 
-  /* 0. Initialize Irrigation Actuators: Motor Pump (PB4) and Valves (PB5, PB8, PB9) */
+  /* USER CODE BEGIN 2 */
+  blink();
+  HAL_Delay(1000);
+
+  /* Initialize AHT30 Temperature & Humidity sensor on I2C1 (PB6=SCL, PB7=SDA) */
+  bool aht30_detected = aht30_init(&hi2c1);
+
+  /* Initialize Irrigation Actuators & Safety Interlocks */
   irrigation_init();
 
-  /* Demonstrate Safety Interlock Rule via REST payload simulation */
-  char test_resp[128];
-  ec600n_log("[APP] Testing Safety Interlock...\r\n");
-  /* Attempting to turn on pump with NO valves open -> DENIED by Safety Interlock */
-  irrigation_process_rest_payload("{\"pump\":1,\"valve1\":0,\"valve2\":0,\"valve3\":0}", test_resp, sizeof(test_resp));
-  ec600n_log("[APP] Interlock Test 1 (0 valves open): %s\r\n", test_resp);
+  /* Initialize Console CLI with default boot mode */
+  console_cli_init(DEFAULT_BOOT_MODE);
 
-  /* Turning on Valve 1 + Pump -> ALLOWED */
-  irrigation_process_rest_payload("{\"pump\":1,\"valve1\":1,\"valve2\":0,\"valve3\":0}", test_resp, sizeof(test_resp));
-  ec600n_log("[APP] Interlock Test 2 (1 valve open): %s\r\n", test_resp);
+  ec600n_log("\r\n====================================================================\r\n");
+  ec600n_log("   STM32F401 + EC600N 4G LTE IoT SMART IRRIGATION SYSTEM          \r\n");
+  ec600n_log("--------------------------------------------------------------------\r\n");
+  ec600n_log(" * Initial Mode : %s\r\n", console_get_mode_name(g_current_mode));
+  ec600n_log(" * AHT30 Sensor : %s\r\n", aht30_detected ? "DETECTED & READY" : "NOT DETECTED");
+  ec600n_log(" * USB CLI Active: Type 'help' for command list                     \r\n");
+  ec600n_log("   - 'debug'    : Switch to Sensor Debug Test mode (pause 4G)       \r\n");
+  ec600n_log("   - 'normal'   : Switch to Normal Production mode (4G LTE MQTT)    \r\n");
+  ec600n_log("   - 'dfu'      : Reboot into STM32 USB DFU Bootloader for flashing \r\n");
+  ec600n_log("   - 'status'   : View detailed system & sensor status              \r\n");
+  ec600n_log("====================================================================\r\n\r\n");
 
-  /* Return to safe idle state (all off) */
-  irrigation_emergency_stop();
-
-  /* 1. Initialize EC600N 4G LTE Modem, Data & Cloud Services */
-  ec600n_system_init();
+  static bool s_ec600n_initialized = false;
+  if (g_current_mode == SYS_MODE_NORMAL) {
+    ec600n_system_init();
+    s_ec600n_initialized = true;
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   uint32_t last_heartbeat = 0;
+  uint32_t last_sensor_log_tick = 0;
   uint32_t last_telemetry_tick = 0;
   uint32_t last_physics_tick = HAL_GetTick();
   bool     initial_telemetry_sent = false;
 
   while (1)
   {
-    /* Service EC600N state machine, DMA reception, and URC dispatcher */
-    EC600N_Process();
+    /* 1. Process USB CLI input commands (works in BOTH modes!) */
+    console_cli_process();
 
-    /* Step physics (flow integration and auto mode evaluation) */
     uint32_t now = HAL_GetTick();
-    uint32_t delta_physics = now - last_physics_tick;
-    if (delta_physics >= 100) { /* Update physics every 100ms */
-      last_physics_tick = now;
-      float current_soil_pct[4];
-      read_all_soil_moisture_pct(current_soil_pct);
-      irrigation_step_physics(delta_physics, current_soil_pct);
-    }
 
-    /* Send initial telemetry as soon as MQTT connection is READY */
-    if (EC600N_IsMQTTConnected()) {
-      if (!initial_telemetry_sent) {
-        initial_telemetry_sent = true;
-        last_telemetry_tick = now;
-        ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
-        send_telemetry_publish();
+    /* 2. Execute active mode logic */
+    if (g_current_mode == SYS_MODE_DEBUG)
+    {
+      /* ------------------------------------------------------------------ */
+      /* SENSOR DEBUG TEST MODE                                             */
+      /* ------------------------------------------------------------------ */
+      if (now - last_sensor_log_tick >= 200) {
+        last_sensor_log_tick = now;
+
+        /* 1. Read 4 capacitive soil moisture sensors (Raw ADC + Filtered %) */
+        uint16_t raw_soil[4] = {0};
+        float    pct_soil[4] = {0.0f};
+        read_all_soil_sensors_debug(raw_soil, pct_soil);
+
+        /* 2. Read AHT30 temperature, humidity, and calculate VPD */
+        float temp_c = 0.0f;
+        float rh_pct = 0.0f;
+        bool aht_read_ok = aht30_read(&hi2c1, &temp_c, &rh_pct);
+        float vpd_kpa = aht_read_ok ? irrigation_calc_vpd(temp_c, rh_pct) : 0.0f;
+
+        /* 3. Output formatted data via USB CDC */
+        ec600n_log("[SOIL SENSORS] CH0(PA0): %4u (%5.1f%%) | CH1(PA1): %4u (%5.1f%%) | CH2(PA2): %4u (%5.1f%%) | CH3(PA3): %4u (%5.1f%%)\r\n",
+                   raw_soil[0], pct_soil[0],
+                   raw_soil[1], pct_soil[1],
+                   raw_soil[2], pct_soil[2],
+                   raw_soil[3], pct_soil[3]);
+
+        if (aht_read_ok) {
+          ec600n_log("[AHT30 I2C1  ] Temp: %5.1f *C | RH: %5.1f %% | VPD: %5.2f kPa | Status: OK\r\n",
+                     temp_c, rh_pct, vpd_kpa);
+        } else {
+          ec600n_log("[AHT30 I2C1  ] Status: DISCONNECTED or I2C READ TIMEOUT\r\n");
+        }
+        ec600n_log("--------------------------------------------------------------------------------\r\n");
+
+        HAL_GPIO_TogglePin(LED_MCU_GPIO_Port, LED_MCU_Pin);
       }
-    } else {
-      initial_telemetry_sent = false;
     }
+    else
+    {
+      /* ------------------------------------------------------------------ */
+      /* NORMAL / PRODUCTION MODE (EC600N 4G LTE + MQTT)                    */
+      /* ------------------------------------------------------------------ */
+      if (!s_ec600n_initialized) {
+        ec600n_log("[APP] Initializing EC600N 4G LTE Modem...\r\n");
+        ec600n_system_init();
+        s_ec600n_initialized = true;
+      }
 
-    /* Heartbeat LED blink every 1 second */
-    if (now - last_heartbeat >= 1000) {
-      last_heartbeat = now;
-      HAL_GPIO_TogglePin(LED_MCU_GPIO_Port, LED_MCU_Pin);
-    }
+      /* Service EC600N state machine, DMA reception, and URC dispatcher */
+      EC600N_Process();
 
-    /* Periodic sensor telemetry publish to iot/devices/{device_id}/data */
-    if (now - last_telemetry_tick >= TELEMETRY_INTERVAL_MS) {
-      last_telemetry_tick = now;
-      if (EC600N_IsMQTTConnected()) {
-        send_telemetry_publish();
+      /* Step physics (flow integration and auto mode evaluation) */
+      uint32_t delta_physics = now - last_physics_tick;
+      if (delta_physics >= 100) { /* Update physics every 100ms */
+        last_physics_tick = now;
+        float current_soil_pct[4];
+        read_all_soil_moisture_pct(current_soil_pct);
+        irrigation_step_physics(delta_physics, current_soil_pct);
+      }
+
+      /* Outbound MQTT serialized publisher (only when modem is READY and CONNECTED) */
+      if (EC600N_IsMQTTConnected() && EC600N_IsReady()) {
+        if (!initial_telemetry_sent) {
+          initial_telemetry_sent = true;
+          last_telemetry_tick = now;
+          s_last_telemetry_sent_tick = now;
+          ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
+          send_telemetry_publish();
+        } else {
+          /* Priority 1: Dispatch any pending command/actuator events */
+          pending_event_t ev;
+          if (dequeue_event(&ev)) {
+            ec600n_log("[APP] Dispatching Event -> '%s': %s\r\n", EC600N_TOPIC_EVENTS, ev.json);
+            EC600N_PublishEx(EC600N_TOPIC_EVENTS, (const uint8_t *)ev.json, ev.len, 1, 0);
+            HAL_Delay(30);
+          }
+          /* Priority 2: State-change telemetry requested by downlink command (rate-limited) */
+          else if (s_telemetry_requested && (now - s_last_telemetry_sent_tick >= MIN_TELEMETRY_INTERVAL_MS)) {
+            s_telemetry_requested = false;
+            last_telemetry_tick = now;
+            s_last_telemetry_sent_tick = now;
+            ec600n_log("[APP] Dispatching State Change Telemetry...\r\n");
+            send_telemetry_publish();
+          }
+          /* Priority 3: Periodic sensor telemetry */
+          else if (now - last_telemetry_tick >= TELEMETRY_INTERVAL_MS) {
+            last_telemetry_tick = now;
+            s_last_telemetry_sent_tick = now;
+            s_telemetry_requested = false;
+            send_telemetry_publish();
+          }
+        }
+      } else {
+        initial_telemetry_sent = false;
+      }
+
+      /* Heartbeat LED blink every 1 second */
+      if (now - last_heartbeat >= 1000) {
+        last_heartbeat = now;
+        HAL_GPIO_TogglePin(LED_MCU_GPIO_Port, LED_MCU_Pin);
       }
     }
     /* USER CODE END WHILE */

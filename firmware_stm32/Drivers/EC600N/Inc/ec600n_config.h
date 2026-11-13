@@ -96,8 +96,8 @@ extern "C" {
 #define EC600N_PDP_ACT_TIMEOUT_MS       30000   /* Timeout for PDP context activation (QIACT) */
 #define EC600N_MQTT_OPEN_TIMEOUT_MS     30000   /* Timeout waiting for +QMTOPEN: 1,0 */
 #define EC600N_MQTT_CONN_TIMEOUT_MS     20000   /* Timeout waiting for +QMTCONN: 1,0,0 */
-#define EC600N_MQTT_PUB_TIMEOUT_MS      10000   /* Timeout waiting for prompt and +QMTPUBEX: 1,0,0 */
-#define EC600N_MQTT_SUB_TIMEOUT_MS      10000   /* Timeout waiting for +QMTSUB: 1,1,0,0 */
+#define EC600N_MQTT_PUB_TIMEOUT_MS      5000    /* Timeout waiting for prompt and +QMTPUBEX: 1,0,0 */
+#define EC600N_MQTT_SUB_TIMEOUT_MS      5000    /* Timeout waiting for +QMTSUB: 1,1,0,0 */
 
 /* -------------------------------------------------------------------------- */
 /* Reconnect Backoff Delays (Section 15: 2s, 5s, 10s, 30s, 60s)               */

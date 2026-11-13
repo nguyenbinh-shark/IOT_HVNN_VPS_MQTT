@@ -50,6 +50,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Drivers/EC600N/Src/ec600n_mqtt.c
     Drivers/EC600N/Src/ec600n_at.c
     Core/Src/irrigation_ctrl.c
+    Core/Src/aht30.c
+    Core/Src/console_cli.c
 )
 
 # Add include paths

@@ -1,0 +1,174 @@
+# Tài liệu Kiến trúc & Chức năng Firmware STM32F401 — Hệ thống IoT Tưới Nông Nghiệp Thông Minh
+
+**Thiết bị:** STM32F401CCU6 (BlackPill Core ARM Cortex-M4 @ 84MHz, 256KB Flash, 64KB RAM)  
+**Modem truyền thông:** Quectel EC600N 4G LTE Cat 1 (USART1 DMA 2 chiều)  
+**Nền tảng Cloud:** EMQX Cloud MQTT Broker (TLS 1.2 MQTTS, Port 8883)  
+**Cảm biến tích hợp:** 4 Cảm biến điện dung độ ẩm đất (PA0..PA3) + AHT30 Nhiệt độ & Độ ẩm không khí (I2C1)  
+**Cơ cấu chấp hành:** Động cơ Bơm tưới (PB4) + 3 Van điện từ 3 hàng cây (PB5, PB8, PB9)  
+**Giao tiếp máy tính:** USB CDC Virtual COM Port (CLI Terminal & Debugger)  
+
+---
+
+## 1. Sơ đồ phần cứng & Kết nối chân (Pinout Mapping)
+
+| Chân MCU | Chức năng ngoại vi | Thiết bị kết nối | Mô tả hoạt động |
+|---|---|---|---|
+| **PA0** | ADC1_IN0 | Cảm biến độ ẩm đất Hàng A (S1) | Đo điện dung analog (0 – 3.3V) |
+| **PA1** | ADC1_IN1 | Cảm biến độ ẩm đất Hàng A (S2) | Đo điện dung analog (0 – 3.3V) |
+| **PA2** | ADC1_IN2 | Cảm biến độ ẩm đất Hàng B (S3) | Đo điện dung analog (0 – 3.3V) |
+| **PA3** | ADC1_IN3 | Cảm biến độ ẩm đất Hàng C (S4) | Đo điện dung analog (0 – 3.3V) |
+| **PB6** | I2C1_SCL | Cảm biến AHT30 (SCL) | Xung nhịp I2C 100kHz, Pull-up nội |
+| **PB7** | I2C1_SDA | Cảm biến AHT30 (SDA) | Đường dữ liệu I2C, Pull-up nội |
+| **PA9** | USART1_TX (DMA2_Stream7) | EC600N UART_RXD | Truyền lệnh AT non-blocking qua DMA |
+| **PA10** | USART1_RX (DMA2_Stream2) | EC600N UART_TXD | Nhận URC & Response qua DMA IDLE |
+| **PB4** | GPIO Output | Rơ-le Động cơ Bơm (Motor) | Mức HIGH = Bật bơm, LOW = Tắt bơm |
+| **PB5** | GPIO Output | Rơ-le Van điện từ Hàng 1 (V1) | Mức HIGH = Mở van, LOW = Đóng van |
+| **PB8** | GPIO Output | Rơ-le Van điện từ Hàng 2 (V2) | Mức HIGH = Mở van, LOW = Đóng van |
+| **PB9** | GPIO Output | Rơ-le Van điện từ Hàng 3 (V3) | Mức HIGH = Mở van, LOW = Đóng van |
+| **PA11** | USB_OTG_FS_DM | Cổng Micro-USB (D-) | USB CDC Virtual COM / DFU Bootloader |
+| **PA12** | USB_OTG_FS_DP | Cổng Micro-USB (D+) | USB CDC Virtual COM / DFU Bootloader |
+| **PC13** | GPIO Output | LED Tích hợp trên board | Heartbeat LED (nhấp nháy 1s/lần) |
+
+---
+
+## 2. Hệ thống Chế độ Kép & Giao diện Dòng lệnh (USB CDC CLI)
+
+Firmware hỗ trợ **chuyển đổi động 2 chế độ vận hành** và **chuyển sang nạp code DFU** ngay trong lúc đang chạy thông qua cổng USB ảo mà không cần biên dịch lại hay can thiệp phần cứng.
+
+```
+       +-------------------------------------------------------+
+       |             STM32F401 Runtime Firmware                |
+       |                                                       |
+       |   [ Cổng USB CDC Virtual COM: Nhận lệnh từ User ]      |
+       +---------------------------+---------------------------+
+                                   |
+         +-------------------------+-------------------------+
+         | Gõ 'debug'              | Gõ 'normal'             | Gõ 'dfu'
+         v                         v                         v
++------------------+     +--------------------+     +-------------------+
+|  SENSOR DEBUG    |     | NORMAL PRODUCTION  |     |  USB DFU BOOT     |
+|  - Tắt 4G EC600N |     | - Bật 4G EC600N    |     | - Set BKP0R Flag  |
+|  - Log 4 cảm     |     | - MQTTS EMQX 8883  |     | - System Reset    |
+|    biến đất      |     | - Gửi Telemetry    |     | - Nhảy vào ST ROM |
+|  - Log AHT30/VPD |     | - Nhận lệnh Web    |     |   để nạp firmware |
++------------------+     +--------------------+     +-------------------+
+```
+
+### 2.1 Bảng lệnh CLI tương tác qua Serial Terminal
+
+Mở bất kỳ phần mềm Serial Monitor (VSCode Serial Monitor, Arduino IDE, PuTTY, Tera Term, Hercules,... chọn Baudrate bất kỳ, ví dụ 115200) và gõ lệnh:
+
+| Câu lệnh | Chức năng chi tiết |
+|---|---|
+| **`debug`** hoặc **`test`** | **Kích hoạt Chế độ Test Cảm biến:** Tạm dừng modem EC600N 4G, bắt đầu đọc và in liên tục thông số 4 cảm biến đất (ADC Raw + %) và cảm biến AHT30 (Nhiệt độ, Độ ẩm, VPD) định kỳ mỗi 1 giây qua USB. |
+| **`normal`** hoặc **`run`** | **Kích hoạt Chế độ Chạy thật:** Khởi động modem EC600N 4G LTE, cấu hình APN, kích hoạt PDP context, kết nối MQTT Broker EMQX qua cổng bảo mật 8883 (TLS 1.2), gửi dữ liệu định kỳ và xử lý lệnh điều khiển từ xa. |
+| **`dfu`** hoặc **`boot`** | **Reboot sang USB DFU Bootloader:** Ghi mã cờ `0xDEADBEEF` vào thanh ghi `RTC->BKP0R`, thực hiện Software Reset và nhảy thẳng vào ROM Bootloader của ST. Thiết bị nhận diện là `STM32 BOOTLOADER` trên PC để nạp firmware mới. |
+| **`status`** | **Xem chẩn đoán hệ thống:** In chế độ đang chạy, thời gian uptime, thông số AHT30, trạng thái sóng 4G (CSQ / RSSI dBm), trạng thái kết nối MQTT, trạng thái Bơm và 3 Van. |
+| **`reboot`** hoặc **`reset`** | Khởi động lại vi điều khiển (Software System Reset). |
+| **`help`** hoặc **`?`** | In bảng trợ giúp các câu lệnh trên terminal. |
+
+### 2.2 Cấu hình Chế độ Khởi động mặc định (Boot Mode)
+Được cấu hình tại macro `DEFAULT_BOOT_MODE` trong `Core/Src/main.c`:
+* `SYS_MODE_DEBUG`: Khi cắm nguồn hoặc bấm nút Reset phần cứng, thiết bị tự động vào chế độ Test cảm biến qua USB.
+* `SYS_MODE_NORMAL`: Khi cắm nguồn, thiết bị tự động bật 4G EC600N và kết nối MQTT chạy độc lập ngoài vườn.
+
+---
+
+## 3. Thuật toán Xử lý & Bộ lọc Cảm biến
+
+### 3.1 Bộ lọc 2 tầng cho 4 Cảm biến độ ẩm đất (PA0..PA3)
+Tránh xung nhiễu điện áp cao tần khi modem 4G phát công suất RF (đặc biệt khi truyền gói tin TCP/TLS) hoặc khi cuộn hút rơ-le bơm đóng/ngắt:
+1. **Tầng 1 — Lọc loại bỏ ngoại lai (Trimmed Mean Filter):**
+   * Lấy liên tiếp **16 mẫu ADC** cho mỗi kênh với thời gian trễ nạp tụ `ADC_SAMPLETIME_84CYCLES`.
+   * Sử dụng thuật toán sắp xếp chèn (Insertion Sort) 16 mẫu theo thứ tự tăng dần.
+   * Cắt bỏ **2 mẫu nhỏ nhất** và **2 mẫu lớn nhất** (loại bỏ hoàn toàn các đỉnh gai nhiễu điện áp đột biến).
+   * Lấy trung bình cộng của **12 mẫu ở giữa**.
+2. **Tầng 2 — Bộ lọc thông thấp hàm mũ (Exponential Moving Average - EMA):**
+   $$\text{Soil}_{\text{filtered}} = 0.30 \times \text{Soil}_{\text{mới}} + 0.70 \times \text{Soil}_{\text{cũ}}$$
+   * Giúp đường cong độ ẩm biến thiên mượt mà, không bị hiện tượng nhảy số giật cục giữa các chu kỳ.
+
+### 3.2 Driver Cảm biến AHT30 & Tính toán VPD (I2C1 PB6/PB7)
+* Giao tiếp chuẩn I2C tốc độ 100kHz, địa chỉ 7-bit `0x38` (địa chỉ 8-bit HAL `0x70`).
+* Tự động kiểm tra trạng thái hiệu chuẩn (Calibration bit `0x08`), gửi lệnh kích hoạt đo `0xAC 0x33 0x00`, chờ 80ms và giải mã 6 bytes dữ liệu thô (20-bit RH và 20-bit Nhiệt độ).
+* **Tính toán chỉ số thâm hụt áp suất hơi nước VPD (Vapor Pressure Deficit):**
+  $$e_s = 0.6108 \times \exp\left(\frac{17.27 \times T}{T + 237.3}\right) \quad (\text{kPa})$$
+  $$e_a = e_s \times \left(\frac{RH}{100}\right) \quad (\text{kPa})$$
+  $$VPD = e_s - e_a \quad (\text{kPa})$$
+  *Chỉ số VPD phản ánh chính xác nhu cầu thoát hơi nước và mức độ căng thẳng nhiệt của cây trồng.*
+
+---
+
+## 4. Cơ chế Điều khiển Thủy lực & Khóa liên động An toàn (Safety Interlocks)
+
+Để bảo vệ đường ống không bị nổ và máy bơm không bị cháy do chạy quá áp hoặc chạy khô, firmware tích hợp bộ luật khóa liên động cấp phần cứng:
+
+1. **Luật an toàn Bơm (PB4):**
+   * Động cơ bơm **CHỈ ĐƯỢC PHÉP CHẠY** khi thỏa mãn đồng thời 2 điều kiện:
+     1. Bồn nước còn nước (`tank_ok = true`).
+     2. Có **ít nhất 1 van** và **tối đa 3 van** đang mở (`1 <= open_valves <= 3`).
+   * Nếu tất cả các van đều đóng mà có lệnh bật bơm $\rightarrow$ Firmware từ chối kích hoạt bơm và gửi cảnh báo `INTERLOCK_TRIPPED`.
+2. **Trình tự đóng ngắt thủy lực (Hydraulic Sequencing):**
+   * **Khi bật:** Mở các van được yêu cầu trước $\rightarrow$ Trễ ổn định $\rightarrow$ Kích hoạt bật bơm.
+   * **Khi tắt:** Tắt bơm trước $\rightarrow$ Đợi áp suất đường ống xả $\rightarrow$ Đóng các van.
+3. **Cơ chế dừng khẩn cấp (Emergency Stop):**
+   * Hàm `irrigation_emergency_stop()` ngay lập tức ngắt toàn bộ relay bơm và van về mức LOW khi phát hiện cạn bồn hoặc nhận lệnh khẩn cấp từ Web.
+
+---
+
+## 5. Kiến trúc Truyền thông 4G LTE & MQTT (Quectel EC600N)
+
+Firmware tuân thủ 100% tài liệu quy chuẩn tích hợp MQTT tại `docs/README_FIRMWARE_MQTT.md`:
+
+### 5.1 Danh sách Topic MQTT
+
+| Topic | Hướng | QoS | Retain | Nội dung |
+|---|---|---|---|---|
+| `iot/devices/stm32_hvnn_test_01/status` | Publish | 1 | true | Báo trạng thái kết nối `online` khi vừa kết nối, hoặc `offline` qua LWT (Last Will & Testament) nếu mất sóng. |
+| `iot/devices/stm32_hvnn_test_01/data` | Publish | 1 | false | Bản tin Telemetry định kỳ chứa toàn bộ dữ liệu cảm biến thật (AHT30, 4 cảm biến đất, VPD, trạng thái bơm/van, lưu lượng tưới). |
+| `iot/devices/stm32_hvnn_test_01/events` | Publish | 1 | false | Báo sự kiện phản hồi sau thao tác điều khiển (ví dụ: `command_applied`, `pump_started`, `interlock_trip`). |
+| `iot/devices/stm32_hvnn_test_01/command`| Subscribe | 1 | false | Nhận lệnh điều khiển tức thời từ Web/App (bật/tắt bơm, mở van, đổi chế độ auto/manual). |
+| `iot/devices/stm32_hvnn_test_01/config` | Subscribe | 1 | true | Nhận thông số cấu hình tưới (ngưỡng ẩm đất, lịch tưới, thể tích tưới mục tiêu Lít, bù VPD). |
+
+### 5.2 Cơ chế Chống Treo Modem 4G & Tránh Nghẽn Mạng
+1. **Hàng đợi sự kiện bất đồng bộ (Circular FIFO Event Queue):**
+   * Các sự kiện phản hồi khi nhận lệnh không publish trực tiếp trong ngắt nhận tin (tránh lỗi Re-entrancy gây treo modem).
+   * Sự kiện được đẩy vào hàng đợi `s_event_queue` dung lượng `MAX_PENDING_EVENTS = 4`. Vòng lặp `main()` sẽ tuần tự lấy từng gói ra gửi lên MQTT an toàn. Nếu hàng đợi đầy, sự kiện cũ nhất sẽ tự động nhường chỗ cho sự kiện mới nhất.
+2. **Bộ làm nguội chống bắn tin liên tiếp (`MIN_TELEMETRY_INTERVAL_MS = 1500ms`):**
+   * Khi người dùng click nút điều khiển liên tục trên Web, cờ yêu cầu gửi trạng thái được kích hoạt. Bộ đếm Cooldown 1.5s sẽ gom tất cả các thao tác bấm nhanh lại thành 1 gói tin Telemetry duy nhất gửi lên server, giảm tải băng thông 4G.
+3. **Chu kỳ Telemetry định kỳ (`TELEMETRY_INTERVAL_MS = 30000ms`):**
+   * Định kỳ 30 giây gửi 1 gói dữ liệu cảm biến tổng hợp lên broker.
+4. **Xử lý Khởi động lại nóng (Hot-Reboot Idempotence):**
+   * Khi STM32 bị reset nhưng module EC600N vẫn đang có nguồn, driver tự động phát hiện PDP context đang hoạt động để bỏ qua bước cấu hình lại APN, đồng thời gửi lệnh `AT+QMTCLOSE=1` dọn sạch socket cũ trước khi mở socket mới, giúp hệ thống kết nối lại trong vòng chưa đầy 3 giây.
+
+---
+
+## 6. Hướng dẫn Biên dịch & Nạp Firmware
+
+### 6.1 Yêu cầu công cụ
+* Trình biên dịch: `arm-none-eabi-gcc` (phiên bản 10 trở lên).
+* Hệ thống sinh mã: `CMake` (tối thiểu 3.22) & `Ninja`.
+* Công cụ nạp: `STM32CubeProgrammer` hoặc `dfu-util`.
+
+### 6.2 Lệnh biên dịch
+Mở terminal tại thư mục gốc của project:
+```powershell
+# Biên dịch phiên bản Debug
+cmake --build firmware_stm32/build/Debug
+```
+Đầu ra sau khi biên dịch:
+* File ELF: `firmware_stm32/build/Debug/firmware.elf`
+* File Binary: `firmware_stm32/build/Debug/firmware.bin`
+
+### 6.3 Hướng dẫn nạp firmware không cần bấm nút (Software DFU Jump)
+1. Cắm cáp Micro-USB từ board STM32 vào máy tính.
+2. Mở Serial Terminal (Baudrate 115200) kết nối tới cổng COM của board.
+3. Gõ lệnh:
+   ```text
+   dfu
+   ```
+4. STM32 sẽ tự động khởi động lại và xuất hiện thiết bị `STM32 BOOTLOADER` trên Windows Device Manager.
+5. Mở phần mềm **STM32CubeProgrammer**:
+   * Mục **Port** chọn **USB**.
+   * Bấm nút **Connect**.
+   * Chọn file `firmware.bin` và bấm **Download** để nạp code hoàn tất!
+   *(Hoặc nạp bằng lệnh: `dfu-util -a 0 -s 0x08000000:leave -D firmware_stm32/build/Debug/firmware.bin`)*

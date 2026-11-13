@@ -177,6 +177,10 @@ static void handle_parsed_line(const char *line)
 
 void ec600n_parser_process(void)
 {
+    static bool s_parsing = false;
+    if (s_parsing) return;
+    s_parsing = true;
+
     uint8_t b;
     static bool s_in_qmtrecv = false;
 
@@ -239,6 +243,8 @@ void ec600n_parser_process(void)
             }
         }
     }
+
+    s_parsing = false;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -251,6 +257,11 @@ ec600n_err_t ec600n_parser_send_cmd(const char *cmd,
                                     uint32_t timeout_ms)
 {
     if (cmd == NULL) return EC600N_ERR_PARAM;
+
+    if (g_ec600n_parser.waiting_response) {
+        ec600n_log("[EC600N ERR] Parser busy, cannot send '%s'\r\n", cmd);
+        return EC600N_ERR_BUSY;
+    }
 
     g_ec600n_parser.expected_resp    = expected_resp;
     g_ec600n_parser.cmd_resp_buf     = resp_out;

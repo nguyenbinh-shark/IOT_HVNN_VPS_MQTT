@@ -43,7 +43,7 @@
 			{
 				"command" : 2,
 				"file" : 0,
-				"line" : 56,
+				"line" : 58,
 				"parent" : 0
 			},
 			{
@@ -157,7 +157,9 @@
 				17,
 				18,
 				19,
-				20
+				20,
+				21,
+				22
 			]
 		},
 		{
@@ -296,7 +298,9 @@
 				17,
 				18,
 				19,
-				20
+				20,
+				21,
+				22
 			]
 		},
 		{
@@ -310,8 +314,6 @@
 			"name" : "Object Libraries",
 			"sourceIndexes" : 
 			[
-				21,
-				22,
 				23,
 				24,
 				25,
@@ -335,7 +337,9 @@
 				43,
 				44,
 				45,
-				46
+				46,
+				47,
+				48
 			]
 		}
 	],
@@ -465,6 +469,18 @@
 			"backtrace" : 6,
 			"compileGroupIndex" : 0,
 			"path" : "Core/Src/irrigation_ctrl.c",
+			"sourceGroupIndex" : 0
+		},
+		{
+			"backtrace" : 6,
+			"compileGroupIndex" : 0,
+			"path" : "Core/Src/aht30.c",
+			"sourceGroupIndex" : 0
+		},
+		{
+			"backtrace" : 6,
+			"compileGroupIndex" : 0,
+			"path" : "Core/Src/console_cli.c",
 			"sourceGroupIndex" : 0
 		},
 		{
