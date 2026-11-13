@@ -15,3 +15,20 @@ firmware/.pio
 firmware/include/secrets.h
 .env
 *.tar.gz
+
+# Development-only files and generated data
+artifacts
+docs
+scripts
+google-apps-script
+backend/exports_csv
+backend/deployment-backups
+backend/source-snapshots
+backend/test_*.py
+**/__pycache__
+**/.pytest_cache
+**/*.pyc
+**/.env.*
+**/*.db-wal
+**/*.db-shm
+**/*.zip

@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 if not exist ".venv\Scripts\python.exe" (
-  echo [!] Chua thay moi truong .venv. Hay chay setup-vps-windows.ps1 truoc!
+  echo [!] Chua thay .venv. Xem huong dan tao moi truong trong backend\README.md.
   pause
   exit /b 1
 )

@@ -1,8 +1,8 @@
 # Firmware tham khảo ESP32-S3-DevKitC-1
 
-> Kế hoạch phần cứng hiện tại dùng STM32 + A7670C-LANS. Firmware ESP32-S3 trong thư mục này chỉ là bản tham khảo trước đó, không dùng để đấu chân STM32. Backend hiện hành nằm tại [`backend-site/`](backend-site/README.md).
+> Kế hoạch phần cứng hiện tại dùng STM32 + A7670C-LANS. Firmware ESP32-S3 trong thư mục `firmware/` chỉ là bản tham khảo trước đó, không dùng để đấu chân STM32. Backend hiện hành nằm tại [`backend/`](../backend/README.md). Giao thức tích hợp hiện tại được mô tả trong [README firmware MQTT](README_FIRMWARE_MQTT.md).
 
-## Pinout theo `image.png`
+## Pinout tham khảo ESP32-S3
 
 | Thiết bị | GPIO | Vị trí trên ảnh |
 |---|---:|---|
@@ -27,16 +27,16 @@ YF-S201 thường cho xung 5 V: phải hạ mức xuống 3,3 V. ADC đất tố
 
 ## Thiết lập
 
-1. Sao chép `include/secrets.example.h` thành `include/secrets.h`, điền APN, HiveMQ và Apps Script Web App URL.
-2. Hiệu chuẩn bốn cặp `soilDry`/`soilWet` bằng bản tin MQTT `tomato_sys/config`. Giá trị mặc định chỉ là ví dụ.
+1. Trong thư mục `firmware`, sao chép `include/secrets.example.h` thành `include/secrets.h`, điền APN, MQTT và thông tin kênh HTTP tùy chọn theo cấu hình thực tế.
+2. Hiệu chuẩn bốn cặp `soilDry`/`soilWet` bằng bản tin MQTT `iot/devices/{device_id}/config`. Giá trị mặc định chỉ là ví dụ.
 3. Chỉnh giờ DS3231 bằng công cụ riêng trước khi chạy. Firmware không tự ghi giờ khi RTC mất nguồn; lịch hàng 1 sẽ dừng nếu thời gian không hợp lệ.
 4. Build: `python -m platformio run -e esp32s3`. Nạp qua cổng USB phù hợp với bo: `python -m platformio run -e esp32s3 -t upload`.
 
-Lệnh MQTT JSON trên `tomato_sys/cmd`: `{"action":"start","row":2}`, `{"action":"stop","row":2}`, `{"action":"clear_fault","row":2}`. Cấu hình trên `tomato_sys/config` cho phép gửi từng trường, ví dụ `{"low":[35,38],"high":[55,58],"targetL":[2,2,2]}`. Các mảng cần đủ phần tử; các khóa khác gồm `scheduleHour`, `scheduleMinute`, `maxSeconds`, `soakSeconds`, `vpdHot`, `vpdThresholdBoost`, `vpdVolumeBoost`, `soilDry`, `soilWet`, `floatLowLevel`.
+Lệnh MQTT JSON trên `iot/devices/{device_id}/command`: `{"action":"start","row":2}`, `{"action":"stop","row":2}`, `{"action":"clear_fault","row":2}`. Cấu hình trên `iot/devices/{device_id}/config` cho phép gửi từng trường theo mã tham khảo, ví dụ `{"low":[35,38],"high":[55,58],"targetL":[2,2,2]}`. Các mảng cần đủ phần tử; các khóa khác gồm `scheduleHour`, `scheduleMinute`, `maxSeconds`, `soakSeconds`, `vpdHot`, `vpdThresholdBoost`, `vpdVolumeBoost`, `soilDry`, `soilWet`, `floatLowLevel`. Firmware tham khảo chưa xử lý đầy đủ mọi lệnh/cấu hình của web hiện tại; đối chiếu README firmware MQTT trước khi tích hợp.
 
 ## Giới hạn cần kiểm tra trên phần cứng
 
 - `TINY_GSM_MODEM_A7672X` sử dụng driver họ A76xx của TinyGSM. Cần xác nhận firmware A7670C cụ thể hỗ trợ các lệnh TLS/socket tương thích và có xác thực CA/hostname phù hợp trước khi dùng tài khoản thật. Build thành công không chứng minh kết nối TLS chạy được.
 - Hệ số 450 xung/lít và thời gian chống tắc/rò là giá trị khởi đầu; đo bằng nước thực. Phát hiện rò chỉ có ý nghĩa khi bơm đang chạy và van tương ứng đã đóng.
-- Sự kiện được lưu ở LittleFS khi MQTT/HTTP lỗi. Cần kiểm thử webhook Apps Script thực tế, bao gồm redirect và phản hồi của deployment. Flash có chu kỳ ghi hữu hạn; không để mất mạng kéo dài vô hạn.
+- Sự kiện được lưu ở LittleFS khi MQTT/HTTP lỗi. Kênh HTTP tùy chọn của firmware cần được kiểm tra riêng; Google Apps Script trong repo hiện dùng cho sao lưu Drive từ VPS. Flash có chu kỳ ghi hữu hạn; không để mất mạng kéo dài vô hạn.
 - Chưa có xác nhận vận hành van, bơm, phao và nguồn 4G trên bo thực.
