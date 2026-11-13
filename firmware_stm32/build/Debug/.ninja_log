@@ -119,3 +119,12 @@
 395	686	8162922211573232	firmware.elf	2db86d8f547d7cf7
 4	236	8162922556706202	CMakeFiles/firmware.dir/Core/Src/irrigation_ctrl.c.obj	4e9a0eb30f067472
 237	549	8162922559038020	firmware.elf	2db86d8f547d7cf7
+12	257	8162929736806862	CMakeFiles/firmware.dir/Drivers/EC600N/Src/ec600n_uart.c.obj	8e3aefcf71f6b139
+27	266	8162929736952085	CMakeFiles/firmware.dir/Drivers/EC600N/Src/ec600n_at.c.obj	e4abe66f353159a3
+16	276	8162929736852003	CMakeFiles/firmware.dir/Drivers/EC600N/Src/ec600n_parser.c.obj	13332be4c2d7f8d5
+21	294	8162929736902469	CMakeFiles/firmware.dir/Drivers/EC600N/Src/ec600n_mqtt.c.obj	af53598d5eb1a0a3
+38	298	8162929737071864	CMakeFiles/firmware.dir/Core/Src/console_cli.c.obj	be8867067b9962b1
+3	302	8162929736720133	CMakeFiles/firmware.dir/Core/Src/main.c.obj	2772c2d6ecb21dd6
+8	318	8162929736760405	CMakeFiles/firmware.dir/Drivers/EC600N/Src/ec600n.c.obj	bb32f3a88dbc992b
+32	346	8162929737015136	CMakeFiles/firmware.dir/Core/Src/irrigation_ctrl.c.obj	4e9a0eb30f067472
+347	668	8162929740157894	firmware.elf	2db86d8f547d7cf7

@@ -234,116 +234,6 @@ static void send_telemetry_publish(void)
   }
 }
 
-/* Helper to parse and apply time synchronization payload from MQTT */
-static bool process_time_sync_payload(const char *payload)
-{
-  if (payload == NULL || *payload == '\0') return false;
-
-  bool updated = false;
-
-  /* 1. If payload contains JSON object */
-  if (strchr(payload, '{') != NULL) {
-    /* If payload has action sync_rtc or other irrigation command */
-    irrigation_event_info_t ev;
-    memset(&ev, 0, sizeof(ev));
-    if (irrigation_handle_command(payload, &ev)) {
-      if (ev.type[0] != '\0') {
-        char event_buf[256];
-        uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), &ev);
-        if (ev_len > 0) {
-          enqueue_event(event_buf, ev_len);
-        }
-      }
-      return true;
-    }
-
-    /* Check for "epoch" or "timestamp" in JSON */
-    const char *p_epoch = strstr(payload, "\"epoch\"");
-    if (!p_epoch) p_epoch = strstr(payload, "\"timestamp\"");
-    if (p_epoch) {
-      const char *col = strchr(p_epoch, ':');
-      if (col) {
-        while (*col && !isdigit((unsigned char)*col) && *col != '-') col++;
-        if (isdigit((unsigned char)*col)) {
-          uint32_t ep = (uint32_t)strtoul(col, NULL, 10);
-          if (ep > 1000000000) {
-            updated = rtc_set_epoch(ep, 7);
-          }
-        }
-      }
-    }
-
-    /* Check for "iso" or "time" or "datetime" in JSON */
-    if (!updated) {
-      const char *p_iso = strstr(payload, "\"iso\"");
-      if (!p_iso) p_iso = strstr(payload, "\"time\"");
-      if (!p_iso) p_iso = strstr(payload, "\"datetime\"");
-      if (p_iso) {
-        const char *col = strchr(p_iso, ':');
-        if (col) {
-          const char *q1 = strchr(col, '\"');
-          if (q1) {
-            q1++;
-            const char *q2 = strchr(q1, '\"');
-            if (q2 && (q2 - q1) >= 19) {
-              char iso_str[64] = {0};
-              size_t copy_len = (size_t)(q2 - q1);
-              if (copy_len >= sizeof(iso_str)) copy_len = sizeof(iso_str) - 1;
-              memcpy(iso_str, q1, copy_len);
-              iso_str[copy_len] = '\0';
-              updated = rtc_set_iso(iso_str);
-            }
-          }
-        }
-      }
-    }
-  } else {
-    /* 2. Plain text payload (raw epoch or ISO string) */
-    char clean[64];
-    size_t ci = 0;
-    for (size_t i = 0; payload[i] && ci + 1 < sizeof(clean); i++) {
-      if (payload[i] != '\"' && !isspace((unsigned char)payload[i])) {
-        clean[ci++] = payload[i];
-      }
-    }
-    clean[ci] = '\0';
-
-    if (isdigit((unsigned char)clean[0])) {
-      if (strchr(clean, '-') != NULL || strchr(clean, '/') != NULL) {
-        updated = rtc_set_iso(clean);
-      } else {
-        uint32_t ep = (uint32_t)strtoul(clean, NULL, 10);
-        if (ep > 1000000000) {
-          updated = rtc_set_epoch(ep, 7);
-        }
-      }
-    }
-  }
-
-  if (updated) {
-    char now_iso[40];
-    rtc_get_iso_str(now_iso, sizeof(now_iso));
-    ec600n_log("[APP RTC] Hardware RTC synchronized from MQTT: %s (Epoch %lu)\r\n",
-               now_iso, (unsigned long)rtc_get_epoch());
-
-    /* Enqueue sync_rtc confirmation event */
-    irrigation_event_info_t ev;
-    memset(&ev, 0, sizeof(ev));
-    strncpy(ev.type, "sync_rtc", sizeof(ev.type) - 1);
-    ev.row = 0;
-    strncpy(ev.reason, "Hardware RTC synced via MQTT topic", sizeof(ev.reason) - 1);
-    ev.has_reason = true;
-
-    char event_buf[256];
-    uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), &ev);
-    if (ev_len > 0) {
-      enqueue_event(event_buf, ev_len);
-    }
-  }
-
-  return updated;
-}
-
 /* Multi-Topic MQTT incoming message router (Non-blocking & Asynchronous) */
 static void on_mqtt_message_received(const char *topic, const uint8_t *payload, uint16_t len)
 {
@@ -357,13 +247,14 @@ static void on_mqtt_message_received(const char *topic, const uint8_t *payload, 
     return;
   }
 
-  /* ROUTE 1: Topic /command (Downlink: Remote commands from Web HMI / Backend) */
+  /* ROUTE 1: Topic /command (Downlink: Remote commands from Web HMI / Backend API) */
+  /* Handles all action commands: start, stop, pump_on, pump_off, set_mode, estop, clear_fault, sync_rtc */
   if (strstr(topic, "/command") != NULL || strstr(topic, "command") != NULL) {
     irrigation_event_info_t ev;
     memset(&ev, 0, sizeof(ev));
 
     if (irrigation_handle_command(json_buf, &ev)) {
-      /* If command triggered an event, enqueue it for serialized publish by main loop */
+      /* If command triggered an event (e.g. sync_rtc, manual_start), enqueue for serialized publish */
       if (ev.type[0] != '\0') {
         char event_buf[256];
         uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), &ev);
@@ -379,16 +270,6 @@ static void on_mqtt_message_received(const char *topic, const uint8_t *payload, 
   /* ROUTE 2: Topic /config (Downlink: Configuration object with retain=true) */
   else if (strstr(topic, "/config") != NULL || strstr(topic, "config") != NULL) {
     irrigation_handle_config(json_buf);
-    s_telemetry_requested = true;
-  }
-  /* ROUTE 3: Topic /sync or /time (Downlink: Hardware RTC Clock Synchronization) */
-  else if (strstr(topic, "/sync") != NULL || strstr(topic, "/time") != NULL ||
-           strstr(topic, "sync") != NULL || strstr(topic, "time") != NULL) {
-    if (process_time_sync_payload(json_buf)) {
-      ec600n_log("[APP RTC] Time sync successfully applied from '%s'\r\n", topic);
-    } else {
-      ec600n_log("[APP] Telemetry sync trigger received via '%s'\r\n", topic);
-    }
     s_telemetry_requested = true;
   }
 }
@@ -417,11 +298,9 @@ void ec600n_system_init(void)
   EC600N_SetMQTTRecvCallback(on_mqtt_message_received);
   ec600n_set_sms_recv_cb(&g_ec600n_dev, on_sms_received);
 
-  /* 3. Đăng ký các topic cần Subscribe */
+  /* 3. Đăng ký các topic cần Subscribe chuẩn theo backend: /command và /config */
   EC600N_Subscribe(EC600N_TOPIC_COMMAND, 1);
   EC600N_Subscribe(EC600N_TOPIC_CONFIG, 1);
-  EC600N_Subscribe(EC600N_TOPIC_SYNC, 1);
-  EC600N_Subscribe(EC600N_TOPIC_TIME, 1);
 }
 void blink()
 {

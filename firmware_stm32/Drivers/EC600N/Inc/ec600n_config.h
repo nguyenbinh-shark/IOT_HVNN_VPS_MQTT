@@ -57,14 +57,12 @@ extern "C" {
 #define EC600N_MQTT_VERSION             4       /* 4 = MQTT 3.1.1 */
 #define EC600N_MQTT_SSL_ENABLE          1       /* 1 = Enable SSL for MQTT client */
 
-/* Standard Backend Topics (README_FIRMWARE_MQTT.md Section 3) */
+/* Standard Backend Topics (matching backend/mqtt.py) */
 #define EC600N_TOPIC_DATA               "iot/devices/" EC600N_DEVICE_ID "/data"
 #define EC600N_TOPIC_COMMAND            "iot/devices/" EC600N_DEVICE_ID "/command"
 #define EC600N_TOPIC_CONFIG             "iot/devices/" EC600N_DEVICE_ID "/config"
 #define EC600N_TOPIC_STATUS             "iot/devices/" EC600N_DEVICE_ID "/status"
 #define EC600N_TOPIC_EVENTS             "iot/devices/" EC600N_DEVICE_ID "/events"
-#define EC600N_TOPIC_SYNC               "iot/devices/" EC600N_DEVICE_ID "/sync"
-#define EC600N_TOPIC_TIME               "iot/devices/" EC600N_DEVICE_ID "/time"
 
 /* Default fallback topics */
 #define EC600N_MQTT_PUB_TOPIC_DEFAULT   EC600N_TOPIC_DATA

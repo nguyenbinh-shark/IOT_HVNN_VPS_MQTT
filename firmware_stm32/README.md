@@ -111,16 +111,15 @@ Firmware tích hợp toàn diện ngoại vi RTC phần cứng độc lập sử
      - `RTC_BKP_DR0` (`RTC->BKP0R`): Dành riêng cho cờ kích hoạt DFU Bootloader (`0xDEADBEEF`).
      - `RTC_BKP_DR1` (`RTC->BKP1R`): Cờ xác nhận RTC đã khởi tạo (`0x32F2`).
      - `RTC_BKP_DR2` (`RTC->BKP2R`): Cờ xác nhận đã đồng bộ giờ chuẩn từ Cloud (`0x594E`).
-2. **Đồng bộ thời gian tức thời qua MQTT (Cloud Time Sync):**
-   * STM32 tự động subscribe các topic:
-     - `iot/devices/stm32_hvnn_test_01/sync`
-     - `iot/devices/stm32_hvnn_test_01/time`
-     - `iot/devices/stm32_hvnn_test_01/command` (với lệnh `"action": "sync_rtc"`)
-   * Khi backend/broker gửi bản tin đồng bộ (hỗ trợ cả định dạng Unix epoch số nguyên `1794531600` hoặc chuỗi ISO `2026-11-13T08:00:00+07:00`):
+2. **Đồng bộ thời gian tức thời từ Backend qua MQTT (`sync_rtc`):**
+   * Backend và Web HMI điều khiển đồng bộ giờ chuẩn qua topic lệnh điều khiển duy nhất:
+     - **Topic:** `iot/devices/stm32_hvnn_test_01/command`
+     - **Payload:** `{"action": "sync_rtc", "epoch": 1794531600, "iso": "2026-11-14T00:06:00+07:00"}`
+   * Khi nhận lệnh:
      - Hàm chuyển đổi nhanh theo thuật toán Howard Hinnant giải mã lịch/thời gian với độ phức tạp $O(1)$ và hỗ trợ năm nhuận chính xác.
-     - Thanh ghi phần cứng RTC được cập nhật tức thời bằng `rtc_set_epoch()` hoặc `rtc_set_iso()`.
+     - Thanh ghi phần cứng RTC được nạp giá trị tức thời từ `epoch` hoặc `iso`.
      - STM32 ngay lập tức tiếp tục đếm giờ tiến về phía trước từ mốc vừa đồng bộ.
-     - Phát bản tin sự kiện xác nhận `{"type": "sync_rtc", ...}` lên topic `/events` và đẩy gói telemetry chứa giờ mới.
+     - Gửi bản tin sự kiện xác nhận `{"type": "sync_rtc", ...}` lên topic `/events` và cập nhật trường `rtc_time` trong gói `/data`.
 3. **Đồng bộ dự phòng qua sóng di động (Cellular NITZ Fallback):**
    * Khi 4G EC600N kết nối mạng thành công, nếu RTC chưa từng được đồng bộ (`!rtc_is_synced()`), firmware tự động đọc giờ trạm BTS qua lệnh `AT+CCLK?` để nạp vào RTC.
 
@@ -152,12 +151,10 @@ Firmware tuân thủ 100% tài liệu quy chuẩn tích hợp MQTT tại `docs/R
 | Topic | Hướng | QoS | Retain | Nội dung |
 |---|---|---|---|---|
 | `iot/devices/stm32_hvnn_test_01/status` | Publish | 1 | true | Báo trạng thái kết nối `online` khi vừa kết nối, hoặc `offline` qua LWT (Last Will & Testament) nếu mất sóng. |
-| `iot/devices/stm32_hvnn_test_01/data` | Publish | 1 | false | Bản tin Telemetry định kỳ chứa toàn bộ dữ liệu cảm biến thật (AHT30, 4 cảm biến đất, VPD, trạng thái bơm/van, lưu lượng tưới). |
+| `iot/devices/stm32_hvnn_test_01/data` | Publish | 1 | false | Bản tin Telemetry định kỳ chứa toàn bộ dữ liệu cảm biến thật (AHT30, 4 cảm biến đất, VPD, trạng thái bơm/van, lưu lượng tưới, `rtc_time`). |
 | `iot/devices/stm32_hvnn_test_01/events` | Publish | 1 | false | Báo sự kiện phản hồi sau thao tác điều khiển (ví dụ: `command_applied`, `pump_started`, `sync_rtc`). |
-| `iot/devices/stm32_hvnn_test_01/command`| Subscribe | 1 | false | Nhận lệnh điều khiển tức thời từ Web/App (bật/tắt bơm, mở van, đổi chế độ auto/manual, sync_rtc). |
+| `iot/devices/stm32_hvnn_test_01/command`| Subscribe | 1 | false | Nhận lệnh điều khiển tức thời từ Web/App (bật/tắt bơm, mở van, đổi chế độ auto/manual, và đồng bộ giờ `sync_rtc`). |
 | `iot/devices/stm32_hvnn_test_01/config` | Subscribe | 1 | true | Nhận thông số cấu hình tưới (ngưỡng ẩm đất, lịch tưới, thể tích tưới mục tiêu Lít, bù VPD). |
-| `iot/devices/stm32_hvnn_test_01/sync`   | Subscribe | 1 | false | Nhận đồng bộ thời gian thực cho RTC (Epoch/ISO) hoặc kích hoạt gửi Telemetry tức thì. |
-| `iot/devices/stm32_hvnn_test_01/time`   | Subscribe | 1 | false | Nhận giá trị thời gian chuẩn (Timestamp / ISO-8601) để cập nhật phần cứng RTC. |
 
 ### 6.2 Cơ chế Chống Treo Modem 4G & Tránh Nghẽn Mạng
 1. **Hàng đợi sự kiện bất đồng bộ (Circular FIFO Event Queue):**

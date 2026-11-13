@@ -456,6 +456,18 @@ static bool json_parse_int(const char *src, const char *key, int *out)
     return false;
 }
 
+static bool json_parse_uint32(const char *src, const char *key, uint32_t *out)
+{
+    const char *val = json_find_key(src, key);
+    if (!val) return false;
+    while (*val && (isspace((unsigned char)*val) || *val == '\"')) val++;
+    if (isdigit((unsigned char)*val)) {
+        *out = (uint32_t)strtoul(val, NULL, 10);
+        return true;
+    }
+    return false;
+}
+
 static bool json_parse_float(const char *src, const char *key, float *out)
 {
     const char *val = json_find_key(src, key);
@@ -658,11 +670,11 @@ bool irrigation_handle_command(const char *json_cmd, irrigation_event_info_t *ev
         return true;
     }
 
-    /* 8. action: "sync_rtc" */
+    /* 8. action: "sync_rtc" (Command from Backend / Web HMI) */
     else if (strcmp(action, "sync_rtc") == 0) {
-        int epoch_val = 0;
-        if (json_parse_int(json_cmd, "epoch", &epoch_val) && epoch_val > 0) {
-            irrigation_set_rtc_epoch((uint32_t)epoch_val);
+        uint32_t epoch_val = 0;
+        if (json_parse_uint32(json_cmd, "epoch", &epoch_val) && epoch_val > 1000000000) {
+            irrigation_set_rtc_epoch(epoch_val);
         }
         char iso[64] = {0};
         if (json_parse_string(json_cmd, "iso", iso, sizeof(iso))) {
