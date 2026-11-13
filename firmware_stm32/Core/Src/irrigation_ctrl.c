@@ -51,6 +51,30 @@ static irrigation_config_t s_config = {
     .noFlowDelaySec    = 5
 };
 
+/* Event notification callback */
+static irrigation_event_cb_t s_event_callback = NULL;
+
+/* Row 1 schedule and timer tracking */
+static int   s_row1_last_triggered_hour = -1;
+static int   s_row1_last_triggered_min  = -1;
+static float s_row1_elapsed_sec         = 0.0f;
+static float s_row1_start_l             = 0.0f;
+
+/* Row 2 timer and soak tracking */
+static float s_row2_elapsed_sec         = 0.0f;
+static float s_row2_start_l             = 0.0f;
+static float s_row2_soak_sec            = 0.0f;
+
+/* Row 3 timer and soak tracking */
+static float s_row3_elapsed_sec         = 0.0f;
+static float s_row3_start_l             = 0.0f;
+static float s_row3_soak_sec            = 0.0f;
+
+void irrigation_set_event_callback(irrigation_event_cb_t cb)
+{
+    s_event_callback = cb;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Mode string helper                                                         */
 /* -------------------------------------------------------------------------- */
@@ -318,57 +342,260 @@ float irrigation_calc_soil_pct(uint8_t sensor_idx, uint16_t adc_raw)
     return pct;
 }
 
-void irrigation_step_physics(uint32_t delta_ms, const float soil_pct[4])
+void irrigation_step_physics(uint32_t delta_ms, const float soil_pct[4], float temp_c, float rh_pct)
 {
     float dt_sec = (float)delta_ms / 1000.0f;
 
-    /* Integrate water liters for rows that are active with flow */
+    /* 1. Integrate water volume and set flow rate for active valves */
     if (s_system.pump) {
         for (int i = 0; i < IRRIGATION_ROW_COUNT; i++) {
-            if (s_system.rows[i].valve && s_system.rows[i].flow_lpm > 0.0f) {
+            if (s_system.rows[i].valve) {
+                s_system.rows[i].flow_lpm = 1.8f;
                 float added_l = (s_system.rows[i].flow_lpm / 60.0f) * dt_sec;
                 s_system.rows[i].daily_l += added_l;
-
-                /* Check target volume in auto mode */
-                if (s_system.rows[i].mode == ROW_MODE_AUTO && s_system.rows[i].daily_l >= s_config.targetL[i]) {
-                    ec600n_log("[IRRIGATION AUTO] Row %u reached target volume %.2f L\r\n",
-                               i + 1, s_config.targetL[i]);
-                    irrigation_set_row_valve(i + 1, false);
-                    s_system.rows[i].mode = ROW_MODE_SOAKING;
-                }
+            } else {
+                s_system.rows[i].flow_lpm = 0.0f;
             }
+        }
+    } else {
+        for (int i = 0; i < IRRIGATION_ROW_COUNT; i++) {
+            s_system.rows[i].flow_lpm = 0.0f;
         }
     }
 
-    /* Auto Mode logic evaluation if enabled */
-    if (strcmp(s_system.control_mode, "auto") == 0 && s_system.tank_ok && soil_pct != NULL) {
-        /* Row B (id 2): average soil moisture of S1 and S2 (indices 0 and 1) */
-        float avg_b = (soil_pct[0] + soil_pct[1]) / 2.0f;
-        if (s_system.rows[1].mode != ROW_MODE_FAULT_LOCKED && s_system.rows[1].mode != ROW_MODE_SOAKING) {
-            if (!s_system.rows[1].valve && avg_b < s_config.low[0]) {
-                s_system.rows[1].mode = ROW_MODE_AUTO;
-                irrigation_set_row_valve(2, true);
-                if (!s_system.pump) irrigation_set_pump(true);
-            } else if (s_system.rows[1].valve && avg_b >= s_config.high[0]) {
-                irrigation_set_row_valve(2, false);
-                s_system.rows[1].mode = ROW_MODE_SOAKING;
+    /* 2. Evaluate AUTO MODE logic if active and tank is not empty */
+    if (strcmp(s_system.control_mode, "auto") == 0 && s_system.tank_ok) {
+        /* ------------------------------------------------------------------ */
+        /* HÀNG A (Row 1): Tưới theo lịch thời gian thực RTC (Schedule)        */
+        /* ------------------------------------------------------------------ */
+        RTC_TimeTypeDef sTime = {0};
+        RTC_DateTypeDef sDate = {0};
+        if (rtc_get_time_date(&sTime, &sDate)) {
+            bool slot0_match = (sTime.Hours == s_config.scheduleHour[0] && sTime.Minutes == s_config.scheduleMinute[0]);
+            bool slot1_match = (sTime.Hours == s_config.scheduleHour[1] && sTime.Minutes == s_config.scheduleMinute[1]);
+
+            if (slot0_match || slot1_match) {
+                if (s_row1_last_triggered_min != sTime.Minutes || s_row1_last_triggered_hour != sTime.Hours) {
+                    s_row1_last_triggered_hour = sTime.Hours;
+                    s_row1_last_triggered_min  = sTime.Minutes;
+
+                    if (s_system.rows[0].mode != ROW_MODE_FAULT_LOCKED && !s_system.rows[0].valve) {
+                        s_system.rows[0].mode = ROW_MODE_AUTO;
+                        s_row1_elapsed_sec = 0.0f;
+                        s_row1_start_l = s_system.rows[0].daily_l;
+                        irrigation_set_row_valve(1, true);
+                        if (!s_system.pump) irrigation_set_pump(true);
+
+                        ec600n_log("[AUTO SCHED] Hang A bat dau tuoi theo lich (%02u:%02u, mode: %s)\r\n",
+                                   sTime.Hours, sTime.Minutes, s_config.row1Mode);
+
+                        irrigation_event_info_t ev;
+                        memset(&ev, 0, sizeof(ev));
+                        strncpy(ev.type, "auto_start", sizeof(ev.type) - 1);
+                        ev.row = 1;
+                        snprintf(ev.reason, sizeof(ev.reason), "Lich tuoi Hang A: %02u:%02u (%s)",
+                                 sTime.Hours, sTime.Minutes, s_config.row1Mode);
+                        ev.has_reason = true;
+                        if (s_event_callback) s_event_callback(&ev);
+                    }
+                }
             }
         }
 
-        /* Row C (id 3): average soil moisture of S3 and S4 (indices 2 and 3) + VPD boost */
-        float avg_c = (soil_pct[2] + soil_pct[3]) / 2.0f;
-        float vpd = irrigation_calc_vpd(29.4f, 71.0f);
-        float boost = (vpd >= s_config.vpdHot) ? s_config.vpdThresholdBoost : 0.0f;
+        /* Check stop conditions for Row 1 running in AUTO */
+        if (s_system.rows[0].mode == ROW_MODE_AUTO && s_system.rows[0].valve) {
+            s_row1_elapsed_sec += dt_sec;
+            bool stop_row1 = false;
+            char stop_reason[64] = "Hang A hoan tat";
 
-        if (s_system.rows[2].mode != ROW_MODE_FAULT_LOCKED && s_system.rows[2].mode != ROW_MODE_SOAKING) {
+            if (strcmp(s_config.row1Mode, "duration") == 0) {
+                if (s_row1_elapsed_sec >= (float)s_config.row1DurationSec) {
+                    stop_row1 = true;
+                    snprintf(stop_reason, sizeof(stop_reason), "Hang A dat thoi gian (%u s)",
+                             s_config.row1DurationSec);
+                }
+            } else { /* volume mode */
+                if ((s_system.rows[0].daily_l - s_row1_start_l) >= s_config.targetL[0]) {
+                    stop_row1 = true;
+                    snprintf(stop_reason, sizeof(stop_reason), "Hang A dat the tich (%.2f L)",
+                             s_config.targetL[0]);
+                }
+            }
+
+            if (s_config.maxSeconds[0] > 0 && s_row1_elapsed_sec >= (float)s_config.maxSeconds[0]) {
+                stop_row1 = true;
+                snprintf(stop_reason, sizeof(stop_reason), "Hang A vuot thoi gian toi da (%u s)",
+                         s_config.maxSeconds[0]);
+            }
+
+            if (stop_row1) {
+                irrigation_set_row_valve(1, false);
+                s_system.rows[0].mode = ROW_MODE_IDLE;
+                ec600n_log("[AUTO SCHED] %s\r\n", stop_reason);
+
+                irrigation_event_info_t ev;
+                memset(&ev, 0, sizeof(ev));
+                strncpy(ev.type, "target_volume", sizeof(ev.type) - 1);
+                ev.row = 1;
+                ev.has_liters = true;
+                ev.liters = s_system.rows[0].daily_l;
+                strncpy(ev.reason, stop_reason, sizeof(ev.reason) - 1);
+                ev.has_reason = true;
+                if (s_event_callback) s_event_callback(&ev);
+            }
+        }
+
+        /* ------------------------------------------------------------------ */
+        /* HÀNG B (Row 2): Cảm biến độ ẩm đất B (S1 + S2)                      */
+        /* ------------------------------------------------------------------ */
+        if (s_system.rows[1].mode == ROW_MODE_SOAKING) {
+            s_row2_soak_sec += dt_sec;
+            if (s_row2_soak_sec >= (float)s_config.soakSeconds[0]) {
+                s_system.rows[1].mode = ROW_MODE_IDLE;
+                s_row2_soak_sec = 0.0f;
+                ec600n_log("[AUTO] Hang B ket thuc ngam nuoc (soak), tro ve IDLE\r\n");
+            }
+        }
+
+        if (soil_pct != NULL && s_system.rows[1].mode != ROW_MODE_FAULT_LOCKED && s_system.rows[1].mode != ROW_MODE_SOAKING) {
+            float avg_b = (soil_pct[0] + soil_pct[1]) / 2.0f;
+            if (!s_system.rows[1].valve && avg_b < s_config.low[0]) {
+                s_system.rows[1].mode = ROW_MODE_AUTO;
+                s_row2_elapsed_sec = 0.0f;
+                s_row2_start_l = s_system.rows[1].daily_l;
+                irrigation_set_row_valve(2, true);
+                if (!s_system.pump) irrigation_set_pump(true);
+
+                irrigation_event_info_t ev;
+                memset(&ev, 0, sizeof(ev));
+                strncpy(ev.type, "auto_start", sizeof(ev.type) - 1);
+                ev.row = 2;
+                snprintf(ev.reason, sizeof(ev.reason), "AUTO Hang B: am TB %.1f%% < %.1f%%", avg_b, s_config.low[0]);
+                ev.has_reason = true;
+                if (s_event_callback) s_event_callback(&ev);
+            }
+        }
+
+        if (s_system.rows[1].mode == ROW_MODE_AUTO && s_system.rows[1].valve) {
+            s_row2_elapsed_sec += dt_sec;
+            float avg_b = soil_pct ? ((soil_pct[0] + soil_pct[1]) / 2.0f) : 50.0f;
+            bool stop_row2 = false;
+            char stop_reason[64] = "Hang B hoan tat";
+
+            if (avg_b >= s_config.high[0]) {
+                stop_row2 = true;
+                snprintf(stop_reason, sizeof(stop_reason), "Dat nguong am cao (%.1f%% >= %.1f%%)", avg_b, s_config.high[0]);
+            } else if ((s_system.rows[1].daily_l - s_row2_start_l) >= s_config.targetL[1]) {
+                stop_row2 = true;
+                snprintf(stop_reason, sizeof(stop_reason), "Dat the tich muc tieu (%.2f L)", s_config.targetL[1]);
+            } else if (s_config.maxSeconds[1] > 0 && s_row2_elapsed_sec >= (float)s_config.maxSeconds[1]) {
+                stop_row2 = true;
+                snprintf(stop_reason, sizeof(stop_reason), "Vuot thoi gian toi da (%u s)", s_config.maxSeconds[1]);
+            }
+
+            if (stop_row2) {
+                irrigation_set_row_valve(2, false);
+                s_system.rows[1].mode = ROW_MODE_SOAKING;
+                s_row2_soak_sec = 0.0f;
+                ec600n_log("[AUTO] Hang B dung tuoi: %s\r\n", stop_reason);
+
+                irrigation_event_info_t ev;
+                memset(&ev, 0, sizeof(ev));
+                strncpy(ev.type, (avg_b >= s_config.high[0]) ? "soil_high" : "target_volume", sizeof(ev.type) - 1);
+                ev.row = 2;
+                ev.has_liters = true;
+                ev.liters = s_system.rows[1].daily_l;
+                strncpy(ev.reason, stop_reason, sizeof(ev.reason) - 1);
+                ev.has_reason = true;
+                if (s_event_callback) s_event_callback(&ev);
+            }
+        }
+
+        /* ------------------------------------------------------------------ */
+        /* HÀNG C (Row 3): Cảm biến độ ẩm đất C (S3 + S4) + Bù VPD Khí hậu     */
+        /* ------------------------------------------------------------------ */
+        if (s_system.rows[2].mode == ROW_MODE_SOAKING) {
+            s_row3_soak_sec += dt_sec;
+            if (s_row3_soak_sec >= (float)s_config.soakSeconds[1]) {
+                s_system.rows[2].mode = ROW_MODE_IDLE;
+                s_row3_soak_sec = 0.0f;
+                ec600n_log("[AUTO] Hang C ket thuc ngam nuoc (soak), tro ve IDLE\r\n");
+            }
+        }
+
+        float vpd = irrigation_calc_vpd(temp_c, rh_pct);
+        float boost = (vpd >= s_config.vpdHot) ? s_config.vpdThresholdBoost : 0.0f;
+        float vol_mult = (vpd >= s_config.vpdHot) ? (1.0f + s_config.vpdVolumeBoost) : 1.0f;
+        float target_c_eff = s_config.targetL[2] * vol_mult;
+
+        if (soil_pct != NULL && s_system.rows[2].mode != ROW_MODE_FAULT_LOCKED && s_system.rows[2].mode != ROW_MODE_SOAKING) {
+            float avg_c = (soil_pct[2] + soil_pct[3]) / 2.0f;
             if (!s_system.rows[2].valve && avg_c < (s_config.low[1] + boost)) {
                 s_system.rows[2].mode = ROW_MODE_AUTO;
+                s_row3_elapsed_sec = 0.0f;
+                s_row3_start_l = s_system.rows[2].daily_l;
                 irrigation_set_row_valve(3, true);
                 if (!s_system.pump) irrigation_set_pump(true);
-            } else if (s_system.rows[2].valve && avg_c >= (s_config.high[1] + boost)) {
+
+                irrigation_event_info_t ev;
+                memset(&ev, 0, sizeof(ev));
+                strncpy(ev.type, "auto_start", sizeof(ev.type) - 1);
+                ev.row = 3;
+                snprintf(ev.reason, sizeof(ev.reason), "AUTO Hang C (VPD %.2f): am TB %.1f%% < %.1f%%",
+                         vpd, avg_c, s_config.low[1] + boost);
+                ev.has_reason = true;
+                if (s_event_callback) s_event_callback(&ev);
+            }
+        }
+
+        if (s_system.rows[2].mode == ROW_MODE_AUTO && s_system.rows[2].valve) {
+            s_row3_elapsed_sec += dt_sec;
+            float avg_c = soil_pct ? ((soil_pct[2] + soil_pct[3]) / 2.0f) : 50.0f;
+            bool stop_row3 = false;
+            char stop_reason[64] = "Hang C hoan tat";
+
+            if (avg_c >= (s_config.high[1] + boost)) {
+                stop_row3 = true;
+                snprintf(stop_reason, sizeof(stop_reason), "Dat nguong am cao (%.1f%% >= %.1f%%)", avg_c, s_config.high[1] + boost);
+            } else if ((s_system.rows[2].daily_l - s_row3_start_l) >= target_c_eff) {
+                stop_row3 = true;
+                snprintf(stop_reason, sizeof(stop_reason), "Dat the tich muc tieu (%.2f L)", target_c_eff);
+            } else if (s_config.maxSeconds[2] > 0 && s_row3_elapsed_sec >= (float)s_config.maxSeconds[2]) {
+                stop_row3 = true;
+                snprintf(stop_reason, sizeof(stop_reason), "Vuot thoi gian toi da (%u s)", s_config.maxSeconds[2]);
+            }
+
+            if (stop_row3) {
                 irrigation_set_row_valve(3, false);
                 s_system.rows[2].mode = ROW_MODE_SOAKING;
+                s_row3_soak_sec = 0.0f;
+                ec600n_log("[AUTO] Hang C dung tuoi: %s\r\n", stop_reason);
+
+                irrigation_event_info_t ev;
+                memset(&ev, 0, sizeof(ev));
+                strncpy(ev.type, (avg_c >= (s_config.high[1] + boost)) ? "soil_high" : "target_volume", sizeof(ev.type) - 1);
+                ev.row = 3;
+                ev.has_liters = true;
+                ev.liters = s_system.rows[2].daily_l;
+                strncpy(ev.reason, stop_reason, sizeof(ev.reason) - 1);
+                ev.has_reason = true;
+                if (s_event_callback) s_event_callback(&ev);
             }
+        }
+
+        /* ------------------------------------------------------------------ */
+        /* ĐỒNG BỘ ĐỘNG CƠ BƠM: TẮT BƠM KHI TẤT CẢ CÁC VAN ĐỀU ĐÃ ĐÓNG       */
+        /* ------------------------------------------------------------------ */
+        bool any_valve = (s_system.rows[0].valve || s_system.rows[1].valve || s_system.rows[2].valve);
+        if (s_system.pump && !any_valve) {
+            irrigation_set_pump(false);
+            ec600n_log("[AUTO] Tat ca cac van deu da dong -> Tat bom (Safety Interlock)\r\n");
+
+            irrigation_event_info_t ev;
+            memset(&ev, 0, sizeof(ev));
+            strncpy(ev.type, "pump_off", sizeof(ev.type) - 1);
+            ev.row = 0;
+            if (s_event_callback) s_event_callback(&ev);
         }
     }
 }

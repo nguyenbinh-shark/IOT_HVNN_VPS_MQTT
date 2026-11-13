@@ -199,3 +199,28 @@ cmake --build firmware_stm32/build/Debug
    * Bấm nút **Connect**.
    * Chọn file `firmware.bin` và bấm **Download** để nạp code hoàn tất!
    *(Hoặc nạp bằng lệnh: `dfu-util -a 0 -s 0x08000000:leave -D firmware_stm32/build/Debug/firmware.bin`)*
+
+---
+
+## 8. Cơ chế Tưới Tự Động (Auto Mode Engine)
+
+Khi thiết bị nhận lệnh `{"action": "set_mode", "mode": "auto"}` hoặc khởi động ở chế độ Auto, chu trình tính toán vật lý `irrigation_step_physics()` sẽ đánh giá các điều kiện độc lập cho 3 hàng cây định kỳ mỗi 100ms:
+
+1. **Hàng A (Row 1 — Đối chứng theo Lịch RTC):**
+   * Sử dụng giờ thực từ RTC phần cứng (`sTime.Hours` và `sTime.Minutes`) so sánh với `scheduleHour[0..1]` và `scheduleMinute[0..1]`.
+   * Cơ chế chốt (Latch): Đảm bảo chỉ kích hoạt tưới đúng 1 lần duy nhất cho mỗi khung giờ đặt trước.
+   * Dừng tưới theo 2 chế độ (`row1Mode`):
+     - `"duration"`: Tự động đóng van khi chạy đủ `row1DurationSec` giây.
+     - `"volume"`: Tự động đóng van khi tích lũy đủ thể tích `targetL[0]` lít.
+     - Bảo vệ quá thời gian `maxSeconds[0]`.
+2. **Hàng B (Row 2 — Cảm biến Độ ẩm Đất B1 + B2):**
+   * Kích hoạt mở van khi độ ẩm trung bình $\text{Avg}_B = \frac{S_1 + S_2}{2} < \text{low}[0]$.
+   * Dừng tưới khi $\text{Avg}_B \ge \text{high}[0]$, hoặc đạt `targetL[1]` lít, hoặc vượt quá `maxSeconds[1]`.
+   * Sau khi tưới xong, chuyển sang trạng thái ngâm nước (`ROW_MODE_SOAKING`) đếm lùi `soakSeconds[0]` giây trước khi trở lại sẵn sàng (`ROW_MODE_IDLE`).
+3. **Hàng C (Row 3 — Cảm biến Độ ẩm Đất C1 + C2 + Bù Khí Hậu VPD):**
+   * Đọc liên tục nhiệt độ & độ ẩm không khí từ AHT30, tính toán $VPD$.
+   * Nếu $VPD \ge \text{vpdHot}$ (trời khô nóng), tự động cộng thêm $\text{vpdThresholdBoost}$ vào ngưỡng bật và tăng thể tích mục tiêu lên $(1 + \text{vpdVolumeBoost}) \times \text{targetL}[2]$.
+   * Tự động hoàn tất và phục hồi qua bộ đếm ngâm nước `soakSeconds[1]`.
+4. **Khóa liên động Bơm & Xuất Bản Tin Sự Kiện (`/events`):**
+   * Khi có bất kỳ van nào mở trong chế độ Auto $\rightarrow$ Bơm tự động bật đồng thời gửi sự kiện `auto_start`.
+   * Khi tất cả các van đã hoàn thành chu kỳ tưới $\rightarrow$ Bơm tự động ngắt an toàn và gửi sự kiện `pump_off` lên topic `/events`.

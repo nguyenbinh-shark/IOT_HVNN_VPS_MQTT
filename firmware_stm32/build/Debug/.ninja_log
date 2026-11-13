@@ -128,3 +128,7 @@
 8	318	8162929736760405	CMakeFiles/firmware.dir/Drivers/EC600N/Src/ec600n.c.obj	bb32f3a88dbc992b
 32	346	8162929737015136	CMakeFiles/firmware.dir/Core/Src/irrigation_ctrl.c.obj	4e9a0eb30f067472
 347	668	8162929740157894	firmware.elf	2db86d8f547d7cf7
+13	221	8162946192768212	CMakeFiles/firmware.dir/Core/Src/console_cli.c.obj	be8867067b9962b1
+3	229	8162946192667327	CMakeFiles/firmware.dir/Core/Src/main.c.obj	2772c2d6ecb21dd6
+8	280	8162946192719736	CMakeFiles/firmware.dir/Core/Src/irrigation_ctrl.c.obj	4e9a0eb30f067472
+280	556	8162946195448169	firmware.elf	2db86d8f547d7cf7

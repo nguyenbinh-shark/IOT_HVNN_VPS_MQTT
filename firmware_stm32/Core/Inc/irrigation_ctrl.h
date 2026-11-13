@@ -120,6 +120,8 @@ typedef struct {
 /* -------------------------------------------------------------------------- */
 /* Controller Lifecycle & Hardware Functions                                  */
 /* -------------------------------------------------------------------------- */
+typedef void (*irrigation_event_cb_t)(const irrigation_event_info_t *event);
+void irrigation_set_event_callback(irrigation_event_cb_t cb);
 void irrigation_init(void);
 void irrigation_emergency_stop(void);
 void irrigation_get_state(irrigation_state_t *state);
@@ -144,7 +146,7 @@ void                irrigation_clear_fault(void);
 /* -------------------------------------------------------------------------- */
 float irrigation_calc_vpd(float temp_c, float rh_pct);
 float irrigation_calc_soil_pct(uint8_t sensor_idx, uint16_t adc_raw);
-void  irrigation_step_physics(uint32_t delta_ms, const float soil_pct[4]);
+void  irrigation_step_physics(uint32_t delta_ms, const float soil_pct[4], float temp_c, float rh_pct);
 
 /* -------------------------------------------------------------------------- */
 /* Time & RTC Clock Synchronization                                           */

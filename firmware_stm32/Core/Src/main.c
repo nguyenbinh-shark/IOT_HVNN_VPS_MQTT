@@ -123,6 +123,22 @@ static bool dequeue_event(pending_event_t *out)
   return true;
 }
 
+static float s_cached_temp = 29.4f;
+static float s_cached_rh = 71.0f;
+
+static void on_irrigation_event(const irrigation_event_info_t *ev)
+{
+  if (!ev || ev->type[0] == '\0') {
+    return;
+  }
+  char event_buf[256];
+  uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), ev);
+  if (ev_len > 0) {
+    enqueue_event(event_buf, ev_len);
+  }
+  s_telemetry_requested = true;
+}
+
 /* Sort helper for 16-sample array (Insertion sort) */
 static void sort_u16(uint16_t *arr, uint8_t n)
 {
@@ -212,11 +228,11 @@ static void send_telemetry_publish(void)
   read_all_soil_moisture_pct(soil_pct);
 
   /* Read real temperature & humidity from AHT30 via I2C1 (with fallback if sensor disconnected) */
-  float temp_c = 29.4f;
-  float rh_pct = 71.0f;
-  if (!aht30_read(&hi2c1, &temp_c, &rh_pct)) {
-    temp_c = 29.4f;
-    rh_pct = 71.0f;
+  float temp_c = s_cached_temp;
+  float rh_pct = s_cached_rh;
+  if (aht30_read(&hi2c1, &temp_c, &rh_pct)) {
+    s_cached_temp = temp_c;
+    s_cached_rh = rh_pct;
   }
   int16_t rssi = EC600N_GetRssiDbm();
 
@@ -256,11 +272,7 @@ static void on_mqtt_message_received(const char *topic, const uint8_t *payload, 
     if (irrigation_handle_command(json_buf, &ev)) {
       /* If command triggered an event (e.g. sync_rtc, manual_start), enqueue for serialized publish */
       if (ev.type[0] != '\0') {
-        char event_buf[256];
-        uint16_t ev_len = irrigation_build_event_json(event_buf, sizeof(event_buf), &ev);
-        if (ev_len > 0) {
-          enqueue_event(event_buf, ev_len);
-        }
+        on_irrigation_event(&ev);
       }
 
       /* Request immediate state telemetry update (handled asynchronously in main loop) */
@@ -377,6 +389,7 @@ int main(void)
 
   /* Initialize Irrigation Actuators & Safety Interlocks */
   irrigation_init();
+  irrigation_set_event_callback(on_irrigation_event);
 
   /* Initialize Console CLI with default boot mode */
   console_cli_init(DEFAULT_BOOT_MODE);
@@ -474,13 +487,24 @@ int main(void)
       /* Service EC600N state machine, DMA reception, and URC dispatcher */
       EC600N_Process();
 
+      /* Periodically update cached temperature & humidity from AHT30 every 1s */
+      static uint32_t s_last_aht30_read = 0;
+      if (now - s_last_aht30_read >= 1000) {
+        s_last_aht30_read = now;
+        float t, h;
+        if (aht30_read(&hi2c1, &t, &h)) {
+          s_cached_temp = t;
+          s_cached_rh = h;
+        }
+      }
+
       /* Step physics (flow integration and auto mode evaluation) */
       uint32_t delta_physics = now - last_physics_tick;
       if (delta_physics >= 100) { /* Update physics every 100ms */
         last_physics_tick = now;
         float current_soil_pct[4];
         read_all_soil_moisture_pct(current_soil_pct);
-        irrigation_step_physics(delta_physics, current_soil_pct);
+        irrigation_step_physics(delta_physics, current_soil_pct, s_cached_temp, s_cached_rh);
       }
 
       /* Outbound MQTT serialized publisher (only when modem is READY and CONNECTED) */
