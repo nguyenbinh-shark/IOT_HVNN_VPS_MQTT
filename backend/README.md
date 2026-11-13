@@ -1,94 +1,68 @@
-# Hệ Thống Tưới Cà Chua Tự Động 3 Hàng (STM32 + Module 4G + VPS Windows 10 MQTT)
+# Backend FastAPI + MQTT
 
-Dự án IoT nông nghiệp thông minh điều khiển và giám sát mô hình **3 hàng cà chua × 4 chậu (12 chậu: `A-1..A-4`, `B-1..B-4`, `C-1..C-4`)** theo thời gian thực qua **MQTT + FastAPI WebSocket + React Web HMI**, triển khai trực tiếp trên **VPS Windows 10** qua **Cloudflare Zero Trust Tunnel** và tên miền **`plantwatering.dpdns.org`**.
+Backend nhận telemetry/sự kiện/trạng thái từ MQTT, lưu SQLite, phát WebSocket và phục vụ bản build React tại `/`.
 
----
+## Cài và chạy
 
-## 🌐 1. Địa Chỉ Truy Cập Hệ Thống Đang Hoạt Động (Live)
+Chạy từ thư mục `backend`:
 
-| Thành phần | Địa chỉ truy cập / Kết nối | Ghi chú |
-| :--- | :--- | :--- |
-| **Web HMI 2.0 (HTTPS)** | [https://plantwatering.dpdns.org](https://plantwatering.dpdns.org) | Giao diện điều khiển & giám sát trực quan |
-| **Swagger API Docs** | [https://plantwatering.dpdns.org/docs](https://plantwatering.dpdns.org/docs) | Tài liệu kiểm thử REST API tương tác |
-| **Database Schema** | [https://plantwatering.dpdns.org/docs/table](https://plantwatering.dpdns.org/docs/table) | Trực quan hóa cấu trúc bảng SQLite |
-| **Health Check API** | [https://plantwatering.dpdns.org/health](https://plantwatering.dpdns.org/health) | Trạng thái Backend & kết nối MQTT |
-| **VS Code Remote-SSH** | `ssh.plantwatering.dpdns.org:22` | Host alias: `vps-tomato` (qua `cloudflared`) |
-| **MQTT Broker (EMQX Cloud)** | `m12dfadd.ala.asia-southeast1.emqxsl.com:8883` | TLS/SSL, User: `tomato`, Pass: `tomato` |
-
----
-
-## 🔑 2. Tài Khoản Đăng Nhập Web HMI (Phân Quyền 3 Bậc)
-
-Đăng nhập trực tiếp bằng **Tên đăng nhập** (không cần email) trên giao diện Web:
-
-| Tên đăng nhập | Mật khẩu | Bậc | Quyền hạn |
-| :--- | :--- | :---: | :--- |
-| **`admin`** | **`1111`** | `admin` | **Toàn quyền**: Bật/tắt bơm & 3 van, đổi chế độ `AUTO`/`THỦ CÔNG`, đổi ngưỡng tưới, lưu cấu hình Flash STM32, quản lý tài khoản (`/users`). |
-| **`user`** | **`2222`** | `user` | **Vận hành**: Mở/đóng van, bật/tắt bơm, chuyển chế độ, E-STOP, xóa lỗi, đồng bộ RTC; chỉ xem thông số cài đặt. |
-| **`guest`** *(hoặc `gues`)* | **`3333`** | `guest` | **Chỉ xem**: Theo dõi sơ đồ thủy lực, độ ẩm 4 chậu, biểu đồ thời gian thực, dự báo thời tiết Open-Meteo (các nút điều khiển bị khóa). |
-
----
-
-## 💻 3. Hướng Dẫn Dành Cho Đồng Đội / Cộng Sự Remote Vào VPS Qua VS Code
-
-VPS chạy **Windows 10 Pro**, mã máy `DESKTOP-T40KHJ4`, mã nguồn nằm tại thư mục: **`C:\backend`**. Để kết nối từ máy tính cá nhân vào VPS bằng VS Code:
-
-### Bước 1: Cài đặt `cloudflared` trên máy tính cá nhân
-`cloudflared` dùng để chuyển tiếp luồng SSH an toàn qua đường hầm Cloudflare Tunnel:
-* **Windows**: Mở PowerShell chạy:
-  ```powershell
-  winget install --id Cloudflare.cloudflared
-  ```
-  *(Hoặc tải file cài đặt `.msi` từ [Cloudflare Releases](https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.msi)).*
-* **macOS**: `brew install cloudflared`
-* **Linux (Ubuntu/Debian)**: `sudo apt install cloudflared`
-
-### Bước 2: Cấu hình SSH Client trên máy tính cá nhân
-Mở file cấu hình SSH (đường dẫn: `C:\Users\<Tên_bạn>\.ssh\config` trên Windows, hoặc `~/.ssh/config` trên Mac/Linux). Thêm khối sau vào cuối tệp:
-
-```sshconfig
-Host vps-tomato
-  HostName ssh.plantwatering.dpdns.org
-  User Administrator
-  IdentityFile ~/.ssh/id_ed25519
-  ProxyCommand "cloudflared" access ssh --hostname %h
+```powershell
+py -3 -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements.txt
 ```
 
-### Bước 3: Cung cấp SSH Public Key để được cấp quyền
-1. Mở PowerShell hoặc Terminal trên máy bạn, chạy:
-   * Windows: `type $HOME\.ssh\id_ed25519.pub` (hoặc `id_rsa.pub`)
-   * Mac/Linux: `cat ~/.ssh/id_ed25519.pub`
-   *(Nếu chưa có SSH key, gõ `ssh-keygen -t ed25519` rồi ấn Enter liên tục để tạo mới)*.
-2. Gửi dòng Public Key (dạng `ssh-ed25519 AAAAC3... email@...`) cho người quản trị VPS.
-3. Người quản trị sẽ thêm dòng key đó vào file:
-   `C:\ProgramData\ssh\administrators_authorized_keys` trên VPS.
+Nếu chưa có `.env`, sao chép `.env.example` thành `.env` rồi điền cấu hình môi trường của nhóm. Tạo bản frontend từ thư mục `web-hmi` bằng `npm ci` và `npm run build:vps`.
 
-### Bước 4: Mở dự án trong VS Code
-1. Mở **VS Code** trên máy tính của bạn.
-2. Nhấn **`Ctrl + Shift + P`** (hoặc `F1`) → chọn **`Remote-SSH: Connect to Host...`**.
-3. Chọn máy chủ: **`vps-tomato`**.
-4. VS Code sẽ tự động kết nối qua Cloudflare Tunnel vào VPS **không cần hỏi mật khẩu**.
-5. Chọn menu **File → Open Folder** → gõ **`C:\backend`** để lập trình trực tiếp trên VPS.
+```powershell
+.venv/Scripts/python.exe -m uvicorn main:app --host 127.0.0.1 --port 10000
+```
 
----
+Trên VPS, task `TomatoBackend` dùng `run-background.vbs`, thư mục `C:ackend`, cổng 10000. `start-backend.bat` dùng để chạy thủ công; kiểm tra listener trước khi chạy để tránh trùng tiến trình.
 
-## 🛠️ 4. Quản Lý Dịch Vụ Backend Trên VPS
+## Thành phần
 
-Backend được cài đặt chạy ngầm tự động 24/7 dưới dạng **Windows Scheduled Task (`TomatoBackend`)**:
-* **Tự khởi động cùng Windows**: Nhiệm vụ `TomatoBackend` được đặt lịch chạy lúc hệ thống khởi động (`AtStartup`) với quyền `SYSTEM`.
-* **Không làm gián đoạn màn hình**: Chạy qua `run-background.vbs`, không chiếm cửa sổ console.
+| File | Vai trò |
+|---|---|
+| `main.py` | Lifespan, static web, health và worker CSV |
+| `api.py` | REST API, tài khoản, điều khiển, cấu hình, CSV và WebSocket |
+| `mqtt.py` | MQTT client, nhận 3 nhóm dữ liệu, phát lệnh và cấu hình |
+| `db.py` | Model và kết nối SQLAlchemy/SQLite |
+| `csv_export.py` | Xuất CSV, tạo file theo ngày và danh sách file |
+| `drive_backup.py` | API đọc telemetry để Apps Script sao lưu Drive |
+| `bridge.py`, `websocket_manager.py` | Cầu nối dữ liệu và WebSocket |
+| `cf_sync.py` | Đồng bộ Worker tùy cấu hình |
+| `simulate_stm32.py` | Thiết bị mô phỏng MQTT |
 
-### Các lệnh quản trị nhanh:
-* **Kiểm tra tiến trình Backend:**
-  ```powershell
-  Get-Process -Name python
-  ```
-* **Khởi động lại Backend:**
-  ```powershell
-  Stop-Process -Name python -Force -ErrorAction SilentlyContinue
-  Start-ScheduledTask -TaskName "TomatoBackend"
-  ```
-* **Kiểm tra trạng thái dịch vụ tại chỗ:**
-  ```powershell
-  curl.exe -s http://localhost:10000/health
-  ```
+Database mặc định nằm tại `backend/tomato_mqtt.db`, CSV nằm tại `backend/exports_csv`. Cả hai là dữ liệu lúc chạy, không đóng gói vào source. Giao diện build nằm ở `backend/static`.
+
+## Endpoint chính
+
+| Nhóm | Endpoint |
+|---|---|
+| Hệ thống | `/health`, `/docs`, `/docs/table` |
+| Xác thực/tài khoản | `/login`, `/register`, `/users`, `/users/me` |
+| Thiết bị/dữ liệu | `/devices`, `/devices/{device_id}/latest`, `/devices/{device_id}/history`, `/devices/{device_id}/events` |
+| Điều khiển/cài đặt | `/commands`, `/config` |
+| CSV | `/devices/{device_id}/export_csv`, `/backups`, `/backups/{filename}`, `/backups/generate_today` |
+| Sao lưu Drive | `/drive-backup/changes` và các endpoint tương thích cũ trong router |
+| WebSocket | `/ws/sensor_data` |
+
+Tra method và payload cụ thể trong [API contract](../web-hmi/API_CONTRACT.md) hoặc Swagger của bản đang chạy.
+
+## Kiểm thử
+
+Từ thư mục gốc repo:
+
+```powershell
+backend/.venv/Scripts/python.exe -m unittest discover -s backend -p "test_*.py"
+```
+
+Hai file kiểm thử dùng database tạm cho API Drive và độ mới của CSV.
+
+## Tài liệu liên quan
+
+- [Thông số, tài khoản và API nội bộ](../docs/THONG_TIN_HE_THONG.md).
+- [Vận hành và restart VPS](../docs/HUONG_DAN_VAN_HANH_VPS.md).
+- [Payload MQTT cho người viết firmware](../docs/README_FIRMWARE_MQTT.md).
+- [Cài Apps Script sao lưu Drive](../docs/GOOGLE_DRIVE_APPS_SCRIPT.md).
+- [Công cụ kiểm tra và restart](../scripts/README.md).

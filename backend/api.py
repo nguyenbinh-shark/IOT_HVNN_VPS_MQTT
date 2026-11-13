@@ -100,6 +100,10 @@ class DeviceCreate(BaseModel):
     status: Optional[str] = "offline"
 
 
+class DeviceNameUpdate(BaseModel):
+    name: str
+
+
 class DeviceSchema(BaseModel):
     id: str
     user_id: Optional[str] = None
@@ -317,6 +321,25 @@ def admin_delete_user(
 @router.get("/devices", response_model=List[DeviceSchema])
 def get_devices(db: Session = Depends(get_db)):
     return db.scalars(select(Device)).all()
+
+
+@router.patch("/devices/{device_id}", response_model=DeviceSchema)
+def update_device_name(
+    device_id: str,
+    payload: DeviceNameUpdate,
+    _admin: Annotated[User, Depends(require_admin)],
+    db: Session = Depends(get_db),
+):
+    name = payload.name.strip()
+    if not name or len(name) > 255:
+        raise HTTPException(status_code=422, detail="Tên thiết bị phải có từ 1 đến 255 ký tự.")
+    device = db.get(Device, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị.")
+    device.name = name
+    db.commit()
+    db.refresh(device)
+    return device
 
 
 @router.post("/devices", response_model=DeviceSchema, status_code=status.HTTP_201_CREATED)

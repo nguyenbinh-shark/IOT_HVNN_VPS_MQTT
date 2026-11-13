@@ -18,7 +18,9 @@ interface ConfigTabProps {
   rssiDbm?: number | null;
   lastSeenText?: string | null;
   deviceId?: string;
+  deviceName?: string;
   deviceStatus?: string;
+  onSaveDeviceName: (name: string) => Promise<void>;
   onChangeConfirmControl: (next: boolean) => void;
   onChange: React.Dispatch<React.SetStateAction<SystemConfig>>;
   onSave: () => void;
@@ -46,7 +48,9 @@ export default function ConfigTab({
   rssiDbm,
   lastSeenText,
   deviceId,
+  deviceName,
   deviceStatus,
+  onSaveDeviceName,
   onChangeConfirmControl,
   onChange,
   onSave,
@@ -60,6 +64,25 @@ export default function ConfigTab({
   apiUrl,
 }: ConfigTabProps) {
   const apiBase = apiUrl || (typeof window !== "undefined" ? window.location.origin : "");
+  const [editedDeviceName, setEditedDeviceName] = useState(deviceName ?? "");
+  const [savingDeviceName, setSavingDeviceName] = useState(false);
+  useEffect(() => setEditedDeviceName(deviceName ?? ""), [deviceId, deviceName]);
+
+  const saveDeviceName = async () => {
+    const name = editedDeviceName.trim();
+    if (!name || name.length > 255) {
+      onNotify("Tên thiết bị phải có từ 1 đến 255 ký tự.");
+      return;
+    }
+    setSavingDeviceName(true);
+    try {
+      await onSaveDeviceName(name);
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : "Không lưu được tên thiết bị.");
+    } finally {
+      setSavingDeviceName(false);
+    }
+  };
 
   const [backupFiles, setBackupFiles] = useState<{
     filename: string;
@@ -149,6 +172,28 @@ export default function ConfigTab({
 
   return (
     <div className="space-y-5">
+      {isLive && (
+        <div className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs space-y-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Thông tin thiết bị trong nhật ký Backend</h2>
+            <p className="text-xs text-slate-500 mt-1">Tên hiển thị trong danh sách thiết bị và báo cáo. Mã MQTT <strong className="font-mono">{deviceId}</strong> và log cũ không thay đổi.</p>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex-1 min-w-[220px] text-xs font-semibold text-slate-700" htmlFor="device-display-name">
+              Tên thiết bị
+              <input id="device-display-name" type="text" maxLength={255} value={editedDeviceName}
+                onChange={(event) => setEditedDeviceName(event.target.value)} disabled={effectiveRole !== "admin" || savingDeviceName}
+                placeholder="Ví dụ: stm32_hvnn_test_01"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 disabled:bg-slate-100" />
+            </label>
+            {effectiveRole === "admin" && (
+              <button type="button" onClick={saveDeviceName} disabled={savingDeviceName || !editedDeviceName.trim() || editedDeviceName.trim() === deviceName}
+                className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">{savingDeviceName ? "Đang lưu..." : "Lưu tên"}</button>
+            )}
+          </div>
+          {effectiveRole !== "admin" && <p className="text-xs text-slate-500">Chỉ Admin có thể sửa tên thiết bị.</p>}
+        </div>
+      )}
       {/* Tùy chọn giao diện điều khiển trên Webapp */}
       <div className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-start gap-3">
@@ -203,11 +248,12 @@ export default function ConfigTab({
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/60 space-y-1">
-              <div className="text-[11px] text-slate-500 font-medium">Kênh WebSocket (WS)</div>
+              <div className="text-[11px] text-slate-500 font-medium">Trình duyệt ↔ Backend (WebSocket)</div>
               <div className="font-bold flex items-center gap-1.5">
                 <span className={`w-2 h-2 rounded-full ${wsConnected ? "bg-emerald-500" : "bg-slate-400"}`} />
-                <span className={wsConnected ? "text-emerald-700" : "text-slate-600"}>{wsConnected ? "Đã nối (Realtime)" : "Đang chờ"}</span>
+                <span className={wsConnected ? "text-emerald-700" : "text-slate-600"}>{wsConnected ? "Đã nối Backend" : "Chưa nối Backend"}</span>
               </div>
+              <div className="text-[10px] text-slate-500">Thiết bị: {deviceStatus === "online" ? "đang kết nối" : deviceStatus === "offline" ? "mất kết nối" : "đang chờ trạng thái"}</div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/60 space-y-1">
               <div className="text-[11px] text-slate-500 font-medium">Cường độ sóng 4G LTE</div>

@@ -1425,6 +1425,12 @@ export default function App() {
               })()}
               deviceId={deviceId}
               deviceStatus={deviceStatus}
+              deviceName={devices.find((device) => device.id === deviceId)?.name ?? deviceId}
+              onSaveDeviceName={async (name) => {
+                const updated = await api.updateDeviceName(deviceId, name);
+                setDevices((current) => current.map((device) => device.id === updated.id ? { ...device, name: updated.name } : device));
+                setNotice(`Đã lưu tên thiết bị: ${updated.name}`);
+              }}
               onChangeConfirmControl={setConfirmControl}
               onChange={setConfig}
               onSave={handleSaveConfig}

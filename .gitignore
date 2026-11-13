@@ -34,3 +34,20 @@ firmware/.pio/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Generated exports and handoff packages
+/artifacts/
+/backend/exports_csv/
+/backend/deployment-backups/
+/backend/source-snapshots/
+/source-snapshots/
+*.db-wal
+*.db-shm
+*.db-journal
+*.zip
+
+# Local tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
