@@ -205,6 +205,15 @@ export class BackendApi {
     return Array.isArray(data) ? data : data.devices ?? [];
   }
 
+  /** PATCH /devices/{id} -> Admin đổi tên hiển thị; mã MQTT không thay đổi. */
+  async updateDeviceName(deviceId: string, name: string): Promise<DeviceInfo> {
+    return this.request<DeviceInfo>(`devices/${encodeURIComponent(deviceId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+  }
+
   /** GET /devices/{id}/latest -> bản tin mới nhất + trạng thái thiết bị */
   async getLatest(deviceId: string): Promise<{ status: string; mqtt_connected?: boolean; telemetry: TelemetrySample | null }> {
     const data = await this.request<{
