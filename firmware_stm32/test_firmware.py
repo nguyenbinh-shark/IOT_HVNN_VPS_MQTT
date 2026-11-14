@@ -242,20 +242,36 @@ class FullSystemTester:
                 self.latest_data = d
                 seq = d.get("seq", 0)
                 rtc = d.get("rtc_time", "N/A")
-                sensors = d.get("sensors", {})
-                actuators = d.get("actuators", {})
-                net = d.get("network", {})
 
-                temp = sensors.get("temp_c", 0.0)
-                rh = sensors.get("humidity_pct", 0.0)
-                vpd = sensors.get("vpd_kpa", 0.0)
-                soil = sensors.get("soil", [0, 0, 0, 0])
+                # Hỗ trợ cả chuẩn phẳng gốc STM32 firmware và dạng lồng
+                sensors = d.get("sensors", {}) if isinstance(d.get("sensors"), dict) else {}
+                actuators = d.get("actuators", {}) if isinstance(d.get("actuators"), dict) else {}
+                net = d.get("network", {}) if isinstance(d.get("network"), dict) else {}
 
-                pump_state = "ON " if actuators.get("pump") else "OFF"
-                pump_color = C.GREEN if actuators.get("pump") else C.DIM
-                mode = actuators.get("mode", "unknown")
-                tank_ok = actuators.get("tank_ok", True)
-                rows = actuators.get("rows", [])
+                # 1. Nhiệt độ, Độ ẩm, VPD
+                temp = d.get("temp_c", sensors.get("temp_c", d.get("temperature", 0.0)))
+                rh = d.get("rh_pct", sensors.get("humidity_pct", d.get("humidity", 0.0)))
+                vpd = d.get("vpd_kpa", sensors.get("vpd_kpa", 0.0))
+
+                # 2. 4 Cảm biến độ ẩm đất
+                soil = d.get("soil_pct", sensors.get("soil", [0.0, 0.0, 0.0, 0.0]))
+                if not isinstance(soil, list) or len(soil) < 4:
+                    soil = [0.0, 0.0, 0.0, 0.0]
+
+                # 3. Trạng thái Bơm, Chế độ, Bồn nước, Sóng
+                pump_val = d.get("pump_on", actuators.get("pump", d.get("pump", False)))
+                pump_on = True if pump_val in (True, 1, "1", "true", "on", "ON") else False
+                pump_state = "ON " if pump_on else "OFF"
+                pump_color = C.GREEN if pump_on else C.DIM
+
+                mode = d.get("control_mode", actuators.get("mode", d.get("mode", "unknown")))
+                tank_ok = d.get("tank_ok", actuators.get("tank_ok", True))
+                rssi = d.get("rssi_dbm", net.get("rssi_dbm", "N/A"))
+
+                # 4. Trạng thái 3 van
+                rows = d.get("rows", actuators.get("rows", []))
+                if not isinstance(rows, list):
+                    rows = []
 
                 v1_str = "OPEN " if (len(rows) > 0 and rows[0].get("valve")) else "CLOSE"
                 v2_str = "OPEN " if (len(rows) > 1 and rows[1].get("valve")) else "CLOSE"
@@ -265,12 +281,12 @@ class FullSystemTester:
                 flow2 = rows[1].get("flow_lpm", 0.0) if len(rows) > 1 else 0.0
                 flow3 = rows[2].get("flow_lpm", 0.0) if len(rows) > 2 else 0.0
 
-                print(f"\n{C.GREEN}{C.BOLD}[{t_now}] [STM32 -> TELEMETRY /data] Seq: #{seq} | RTC: {rtc} | Mode: {mode.upper()}{C.RESET}")
-                print(f"  • {C.BOLD}Môi trường AHT30 {C.RESET}: Temp: {temp:4.1f}°C | RH: {rh:4.1f}% | VPD: {vpd:4.2f} kPa")
-                print(f"  • {C.BOLD}4 Cảm biến đất   {C.RESET}: B1(PA0): {soil[0]:4.1f}% | B2(PA1): {soil[1]:4.1f}% | C1(PA2): {soil[2]:4.1f}% | C2(PA3): {soil[3]:4.1f}%")
+                print(f"\n{C.GREEN}{C.BOLD}[{t_now}] [STM32 -> TELEMETRY /data] Seq: #{seq} | RTC: {rtc} | Mode: {str(mode).upper()}{C.RESET}")
+                print(f"  • {C.BOLD}Môi trường AHT30 {C.RESET}: Temp: {float(temp):4.1f}°C | RH: {float(rh):4.1f}% | VPD: {float(vpd):4.2f} kPa")
+                print(f"  • {C.BOLD}4 Cảm biến đất   {C.RESET}: B1(PA0): {float(soil[0]):4.1f}% | B2(PA1): {float(soil[1]):4.1f}% | C1(PA2): {float(soil[2]):4.1f}% | C2(PA3): {float(soil[3]):4.1f}%")
                 print(f"  • {C.BOLD}Cơ cấu chấp hành {C.RESET}: Bơm: {pump_color}{C.BOLD}{pump_state}{C.RESET} | V1(A): {v1_str} ({flow1:.1f}L/m) | V2(B): {v2_str} ({flow2:.1f}L/m) | V3(C): {v3_str} ({flow3:.1f}L/m)")
-                print(f"  • {C.BOLD}Bồn nước & Sóng  {C.RESET}: Bồn: {'ĐẦY ĐỦ (OK)' if tank_ok else C.RED + 'CẠN NƯỚC' + C.RESET} | Sóng 4G: {net.get('rssi_dbm', 'N/A')} dBm")
-            except Exception:
+                print(f"  • {C.BOLD}Bồn nước & Sóng  {C.RESET}: Bồn: {'ĐẦY ĐỦ (OK)' if tank_ok else C.RED + 'CẠN NƯỚC' + C.RESET} | Sóng 4G: {rssi} dBm")
+            except Exception as ex:
                 print(f"\n{C.GREEN}[{t_now}] [STM32 -> TELEMETRY] Raw: {payload_str}{C.RESET}")
 
     def start(self):
@@ -374,51 +390,99 @@ class FullSystemTester:
             }
             self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
 
-    def _sim_loop(self):
-        import math, random
-        while self.simulating:
-            now_dt = datetime.now(timezone.utc).astimezone()
-            now_iso = now_dt.isoformat(timespec="seconds")
-            rtc_time = now_dt.strftime("%H:%M:%S")
-
-            t = round(29.0 + random.uniform(-0.4, 0.4), 1)
-            h = round(70.0 + random.uniform(-1.0, 1.0), 1)
-            es = 0.6108 * math.exp((17.27 * t) / (t + 237.3))
-            ea = es * (h / 100.0)
-            vpd = round(max(0.0, es - ea), 2)
-
-            s0 = round(42.5 + random.uniform(-0.2, 0.2), 1)
-            s1 = round(44.0 + random.uniform(-0.2, 0.2), 1)
-            s2 = round(46.0 + random.uniform(-0.2, 0.2), 1)
-            s3 = round(48.0 + random.uniform(-0.2, 0.2), 1)
-
+        elif act == "pump_off":
+            self.sim_pump = False
             for r in self.sim_rows:
-                if r["valve"] and self.sim_pump:
-                    r["daily_l"] = round(r["daily_l"] + 0.09, 2)
-                    r["flow_lpm"] = 1.8
-                else:
-                    r["flow_lpm"] = 0.0
-
-            telemetry = {
+                r["flow_lpm"] = 0.0
+            ev = {
                 "device_id": self.target_dev_id,
-                "seq": self.sim_seq,
                 "recorded_at": now_iso,
-                "soil_pct": [s0, s1, s2, s3],
-                "temp_c": t,
-                "rh_pct": h,
-                "vpd_kpa": vpd,
-                "tank_ok": True,
-                "pump_on": self.sim_pump,
-                "control_mode": self.sim_mode,
-                "rssi_dbm": -67,
-                "rtc_time": rtc_time,
-                "rows": self.sim_rows
+                "row": 0,
+                "type": "pump_off",
+                "liters": None,
+                "detail": {"reason": "Web HMI tắt bơm thủ công"}
             }
-            self.sim_seq += 1
+            self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
 
-            topic_data = f"iot/devices/{self.target_dev_id}/data"
-            self.client.publish(topic_data, json.dumps(telemetry), qos=1)
+        elif act == "pump_on":
+            if any(r["valve"] for r in self.sim_rows):
+                self.sim_pump = True
+                ev = {
+                    "device_id": self.target_dev_id,
+                    "recorded_at": now_iso,
+                    "row": 0,
+                    "type": "pump_on",
+                    "liters": None,
+                    "detail": {"reason": "Web HMI bật bơm"}
+                }
+                self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+            else:
+                print(f"{C.RED}[AN TOÀN] Khóa liên động từ chối bật bơm: Không có van nào đang mở!{C.RESET}")
 
+        elif act == "estop":
+            self.sim_pump = False
+            for r in self.sim_rows:
+                r["valve"] = False
+                r["flow_lpm"] = 0.0
+            ev = {
+                "device_id": self.target_dev_id,
+                "recorded_at": now_iso,
+                "row": 0,
+                "type": "manual_stop",
+                "liters": None,
+                "detail": {"reason": "Dừng khẩn cấp E-STOP từ Web HMI"}
+            }
+            self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+
+        # Phát ngay 1 gói telemetry cập nhật trạng thái mới lập tức lên Web HMI
+        self._publish_sim_telemetry()
+
+    def _publish_sim_telemetry(self):
+        import math, random
+        now_dt = datetime.now(timezone.utc).astimezone()
+        now_iso = now_dt.isoformat(timespec="seconds")
+        rtc_time = now_dt.strftime("%H:%M:%S")
+
+        t = round(29.4 + random.uniform(-0.3, 0.3), 1)
+        h = round(71.0 + random.uniform(-0.8, 0.8), 1)
+        es = 0.6108 * math.exp((17.27 * t) / (t + 237.3))
+        ea = es * (h / 100.0)
+        vpd = round(max(0.0, es - ea), 2)
+
+        s0 = round(42.5 + random.uniform(-0.2, 0.2), 1)
+        s1 = round(44.0 + random.uniform(-0.2, 0.2), 1)
+        s2 = round(46.0 + random.uniform(-0.2, 0.2), 1)
+        s3 = round(48.0 + random.uniform(-0.2, 0.2), 1)
+
+        for r in self.sim_rows:
+            if r["valve"] and self.sim_pump:
+                r["daily_l"] = round(r["daily_l"] + 0.09, 2)
+                r["flow_lpm"] = 1.8
+            else:
+                r["flow_lpm"] = 0.0
+
+        telemetry = {
+            "device_id": self.target_dev_id,
+            "seq": self.sim_seq,
+            "recorded_at": now_iso,
+            "soil_pct": [s0, s1, s2, s3],
+            "temp_c": t,
+            "rh_pct": h,
+            "vpd_kpa": vpd,
+            "tank_ok": True,
+            "pump_on": self.sim_pump,
+            "control_mode": self.sim_mode,
+            "rssi_dbm": -67,
+            "rtc_time": rtc_time,
+            "rows": self.sim_rows
+        }
+        self.sim_seq += 1
+        topic_data = f"iot/devices/{self.target_dev_id}/data"
+        self.client.publish(topic_data, json.dumps(telemetry), qos=1)
+
+    def _sim_loop(self):
+        while self.simulating:
+            self._publish_sim_telemetry()
             time.sleep(3.0)
 
     def run_automated_e2e_test(self):
