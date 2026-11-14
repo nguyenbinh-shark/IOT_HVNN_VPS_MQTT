@@ -135,6 +135,45 @@ class FullSystemTester:
             {"id": 3, "valve": False, "daily_l": 1.10, "flow_lpm": 0.0, "mode": "idle"},
         ]
 
+        # Cấu hình hoạt động mô phỏng (khớp 100% firmware C irrigation_ctrl.c)
+        self.sim_config = {
+            "scheduleHour": [6, 17],
+            "scheduleMinute": [0, 0],
+            "row1Mode": "duration",
+            "row1DurationSec": 5,
+            "targetL": [22.0, 2.0, 2.0],
+            "maxSeconds": [900, 900, 900],
+            "low": [35.0, 38.0],
+            "high": [55.0, 58.0],
+            "soakSeconds": [1800, 1800],
+            "vpdHot": 1.5,
+            "vpdThresholdBoost": 8.0,
+            "vpdVolumeBoost": 0.35,
+            "soilDry": [3100, 3100, 3100, 3100],
+            "soilWet": [1250, 1250, 1250, 1250],
+            "floatLowLevel": True,
+            "flowCalPulsesPerL": [450, 450, 450],
+            "noFlowDelaySec": 5
+        }
+        self.sim_soil = [42.5, 44.0, 46.0, 48.0]
+        self.sim_temp = 29.4
+        self.sim_rh = 71.0
+        self.sim_vpd = 1.20
+
+        # State tracking cho cỗ máy trạng thái tự động AUTO & Interlock
+        self.sim_row1_last_triggered_hour = -1
+        self.sim_row1_last_triggered_min = -1
+        self.sim_row1_elapsed_sec = 0.0
+        self.sim_row1_start_l = 0.0
+
+        self.sim_row2_elapsed_sec = 0.0
+        self.sim_row2_start_l = 0.0
+        self.sim_row2_soak_sec = 0.0
+
+        self.sim_row3_elapsed_sec = 0.0
+        self.sim_row3_start_l = 0.0
+        self.sim_row3_soak_sec = 0.0
+
         self.client.on_connect = self.on_connect
         self.client.on_disconnect = self.on_disconnect
         self.client.on_message = self.on_message
@@ -199,12 +238,15 @@ class FullSystemTester:
             print(f"\n{C.MAGENTA}{C.BOLD}[{t_now}] [FRONTEND -> CONFIG] Topic: {topic}{C.RESET}")
             try:
                 cfg_obj = json.loads(payload_str)
-                sched_h = cfg_obj.get("scheduleHour", [])
-                sched_m = cfg_obj.get("scheduleMinute", [])
-                print(f"  {C.MAGENTA}• Lịch tưới Hàng 1 (A) : Giờ={sched_h}, Phút={sched_m} (Mode: {cfg_obj.get('row1Mode')}, {cfg_obj.get('row1DurationSec')}s){C.RESET}")
-                print(f"  {C.MAGENTA}• Thể tích mục tiêu Lít: {cfg_obj.get('targetL')}{C.RESET}")
-                print(f"  {C.MAGENTA}• Ngưỡng ẩm B & C      : Low={cfg_obj.get('low')}, High={cfg_obj.get('high')}{C.RESET}")
-                print(f"  {C.MAGENTA}• Bù khí hậu VPD        : vpdHot={cfg_obj.get('vpdHot')}, ThreshBoost={cfg_obj.get('vpdThresholdBoost')}%, VolBoost={cfg_obj.get('vpdVolumeBoost')}{C.RESET}")
+                # Cập nhật ngay vào cấu hình mô phỏng STM32
+                self.sim_config.update(cfg_obj)
+                print(f"  {C.GREEN}[SIMULATOR] Đã đồng bộ cấu hình mới vào bộ điều khiển STM32!{C.RESET}")
+                sched_h = self.sim_config.get("scheduleHour", [])
+                sched_m = self.sim_config.get("scheduleMinute", [])
+                print(f"  {C.MAGENTA}• Lịch tưới Hàng 1 (A) : Giờ={sched_h}, Phút={sched_m} (Mode: {self.sim_config.get('row1Mode')}, {self.sim_config.get('row1DurationSec')}s){C.RESET}")
+                print(f"  {C.MAGENTA}• Thể tích mục tiêu Lít: {self.sim_config.get('targetL')}{C.RESET}")
+                print(f"  {C.MAGENTA}• Ngưỡng ẩm B & C      : Low={self.sim_config.get('low')}, High={self.sim_config.get('high')}{C.RESET}")
+                print(f"  {C.MAGENTA}• Bù khí hậu VPD        : vpdHot={self.sim_config.get('vpdHot')}, ThreshBoost={self.sim_config.get('vpdThresholdBoost')}%, VolBoost={self.sim_config.get('vpdVolumeBoost')}{C.RESET}")
                 print(f"  {C.DIM}• Raw    : {payload_str}{C.RESET}")
             except Exception:
                 print(f"  {C.MAGENTA}• Raw    : {payload_str}{C.RESET}")
@@ -445,26 +487,316 @@ class FullSystemTester:
         # Phát ngay 1 gói telemetry cập nhật trạng thái mới lập tức lên Web HMI
         self._publish_sim_telemetry()
 
+    def _evaluate_sim_auto_physics(self, dt: float):
+        """Mô phỏng động cơ thủy lực và bộ quy tắc tưới tự động (AUTO Mode) giống 100% firmware C stm32"""
+        # 1. Cập nhật lưu lượng và tích lũy thể tích nước cho các van đang mở khi bơm ON
+        if self.sim_pump:
+            for r in self.sim_rows:
+                if r["valve"]:
+                    r["flow_lpm"] = 1.8
+                    added_l = (1.8 / 60.0) * dt
+                    r["daily_l"] = round(r["daily_l"] + added_l, 3)
+                else:
+                    r["flow_lpm"] = 0.0
+        else:
+            for r in self.sim_rows:
+                r["flow_lpm"] = 0.0
+
+        # Nếu không ở chế độ AUTO, không đánh giá logic tự động
+        if self.sim_mode != "auto":
+            return
+
+        now_dt = datetime.now(timezone.utc).astimezone()
+        curr_hour = now_dt.hour
+        curr_min = now_dt.minute
+        now_iso = now_dt.isoformat(timespec="seconds")
+
+        # ------------------------------------------------------------------
+        # HÀNG A (Row 1): Tưới theo lịch thời gian thực RTC (Schedule)
+        # ------------------------------------------------------------------
+        sched_hours = self.sim_config.get("scheduleHour", [])
+        sched_mins = self.sim_config.get("scheduleMinute", [])
+
+        slot0_match = (len(sched_hours) > 0 and len(sched_mins) > 0 and
+                       curr_hour == int(sched_hours[0]) and curr_min == int(sched_mins[0]))
+        slot1_match = (len(sched_hours) > 1 and len(sched_mins) > 1 and
+                       curr_hour == int(sched_hours[1]) and curr_min == int(sched_mins[1]))
+
+        if slot0_match or slot1_match:
+            if (self.sim_row1_last_triggered_hour != curr_hour or
+                self.sim_row1_last_triggered_min != curr_min):
+                self.sim_row1_last_triggered_hour = curr_hour
+                self.sim_row1_last_triggered_min = curr_min
+
+                if not self.sim_rows[0]["valve"] and self.sim_rows[0]["mode"] != "fault":
+                    self.sim_rows[0]["mode"] = "auto"
+                    self.sim_rows[0]["valve"] = True
+                    self.sim_row1_elapsed_sec = 0.0
+                    self.sim_row1_start_l = self.sim_rows[0]["daily_l"]
+                    self.sim_pump = True
+                    self.sim_rows[0]["flow_lpm"] = 1.8
+
+                    r1_mode = self.sim_config.get("row1Mode", "duration")
+                    r1_dur = self.sim_config.get("row1DurationSec", 5)
+                    ev = {
+                        "device_id": self.target_dev_id,
+                        "recorded_at": now_iso,
+                        "row": 1,
+                        "type": "auto_start",
+                        "liters": None,
+                        "detail": {"reason": f"Lịch tưới Hàng A: {curr_hour:02d}:{curr_min:02d} ({r1_mode}, {r1_dur}s)"}
+                    }
+                    self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+                    print(f"\n{C.GREEN}{C.BOLD}[AUTO ENGINE] >>> ĐẾN GIỜ LỊCH HÀNG 1 ({curr_hour:02d}:{curr_min:02d}) -> MỞ VAN 1 & BẬT BƠM!{C.RESET}")
+                    self._publish_sim_telemetry()
+
+        # Kiểm tra điều kiện dừng Hàng 1
+        if self.sim_rows[0]["mode"] == "auto" and self.sim_rows[0]["valve"]:
+            self.sim_row1_elapsed_sec += dt
+            stop_row1 = False
+            r1_mode = self.sim_config.get("row1Mode", "duration")
+            r1_dur = float(self.sim_config.get("row1DurationSec", 5))
+            target_l = float(self.sim_config.get("targetL", [22.0, 2.0, 2.0])[0])
+            max_sec = float(self.sim_config.get("maxSeconds", [900, 900, 900])[0])
+
+            stop_reason = "Hàng A hoàn tất"
+            if r1_mode == "duration":
+                if self.sim_row1_elapsed_sec >= r1_dur:
+                    stop_row1 = True
+                    stop_reason = f"Hàng A đạt thời gian ({int(r1_dur)} s)"
+            else:
+                if (self.sim_rows[0]["daily_l"] - self.sim_row1_start_l) >= target_l:
+                    stop_row1 = True
+                    stop_reason = f"Hàng A đạt thể tích ({target_l:.2f} L)"
+
+            if max_sec > 0 and self.sim_row1_elapsed_sec >= max_sec:
+                stop_row1 = True
+                stop_reason = f"Hàng A vượt thời gian tối đa ({int(max_sec)} s)"
+
+            if stop_row1:
+                self.sim_rows[0]["valve"] = False
+                self.sim_rows[0]["flow_lpm"] = 0.0
+                self.sim_rows[0]["mode"] = "idle"
+                ev = {
+                    "device_id": self.target_dev_id,
+                    "recorded_at": now_iso,
+                    "row": 1,
+                    "type": "target_volume",
+                    "liters": round(self.sim_rows[0]["daily_l"], 2),
+                    "detail": {"reason": stop_reason}
+                }
+                self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+                print(f"\n{C.GREEN}{C.BOLD}[AUTO ENGINE] >>> {stop_reason} -> ĐÓNG VAN 1!{C.RESET}")
+
+                if not any(r["valve"] for r in self.sim_rows) and self.sim_pump:
+                    self.sim_pump = False
+                    ev_p = {
+                        "device_id": self.target_dev_id,
+                        "recorded_at": now_iso,
+                        "row": 0,
+                        "type": "pump_off",
+                        "liters": None,
+                        "detail": {"reason": "Tất cả van đã đóng -> Tắt bơm an toàn"}
+                    }
+                    self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev_p), qos=1)
+                    print(f"{C.GREEN}{C.BOLD}[AUTO ENGINE] >>> Tất cả các van đều đã đóng -> TỰ ĐỘNG TẮT BƠM (Safety Interlock)!{C.RESET}")
+                self._publish_sim_telemetry()
+
+        # ------------------------------------------------------------------
+        # HÀNG B (Row 2): Cảm biến độ ẩm đất B
+        # ------------------------------------------------------------------
+        if self.sim_rows[1]["mode"] == "soaking":
+            self.sim_row2_soak_sec += dt
+            soak_limit = float(self.sim_config.get("soakSeconds", [1800, 1800])[0])
+            if self.sim_row2_soak_sec >= soak_limit:
+                self.sim_rows[1]["mode"] = "idle"
+                self.sim_row2_soak_sec = 0.0
+                print(f"{C.GREEN}[AUTO ENGINE] Hàng B kết thúc thời gian ngâm (soak), trở về IDLE{C.RESET}")
+
+        avg_b = (self.sim_soil[0] + self.sim_soil[1]) / 2.0
+        low_b = float(self.sim_config.get("low", [35.0, 38.0])[0])
+        high_b = float(self.sim_config.get("high", [55.0, 58.0])[0])
+        target_b = float(self.sim_config.get("targetL", [22.0, 2.0, 2.0])[1])
+        max_sec_b = float(self.sim_config.get("maxSeconds", [900, 900, 900])[1])
+
+        if self.sim_rows[1]["mode"] not in ("fault", "soaking"):
+            if not self.sim_rows[1]["valve"] and avg_b < low_b:
+                self.sim_rows[1]["mode"] = "auto"
+                self.sim_rows[1]["valve"] = True
+                self.sim_row2_elapsed_sec = 0.0
+                self.sim_row2_start_l = self.sim_rows[1]["daily_l"]
+                self.sim_pump = True
+                self.sim_rows[1]["flow_lpm"] = 1.8
+                ev = {
+                    "device_id": self.target_dev_id,
+                    "recorded_at": now_iso,
+                    "row": 2,
+                    "type": "auto_start",
+                    "liters": None,
+                    "detail": {"reason": f"Độ ẩm đất B thấp ({avg_b:.1f}% < {low_b:.1f}%)"}
+                }
+                self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+                print(f"\n{C.GREEN}{C.BOLD}[AUTO ENGINE] >>> ĐỘ ẨM HÀNG B THẤP ({avg_b:.1f}% < {low_b:.1f}%) -> MỞ VAN 2 & BẬT BƠM!{C.RESET}")
+                self._publish_sim_telemetry()
+
+        if self.sim_rows[1]["mode"] == "auto" and self.sim_rows[1]["valve"]:
+            self.sim_row2_elapsed_sec += dt
+            self.sim_soil[0] = min(85.0, self.sim_soil[0] + 0.15 * dt)
+            self.sim_soil[1] = min(85.0, self.sim_soil[1] + 0.15 * dt)
+            avg_b = (self.sim_soil[0] + self.sim_soil[1]) / 2.0
+
+            stop_row2 = False
+            stop_reason_b = "Hàng B hoàn tất"
+            if (self.sim_rows[1]["daily_l"] - self.sim_row2_start_l) >= target_b:
+                stop_row2 = True
+                stop_reason_b = f"Hàng B đạt thể tích ({target_b:.2f} L)"
+            elif avg_b >= high_b:
+                stop_row2 = True
+                stop_reason_b = f"Độ ẩm B đã đủ ẩm ({avg_b:.1f}% >= {high_b:.1f}%)"
+            elif max_sec_b > 0 and self.sim_row2_elapsed_sec >= max_sec_b:
+                stop_row2 = True
+                stop_reason_b = f"Hàng B vượt thời gian tối đa ({int(max_sec_b)} s)"
+
+            if stop_row2:
+                self.sim_rows[1]["valve"] = False
+                self.sim_rows[1]["flow_lpm"] = 0.0
+                self.sim_rows[1]["mode"] = "soaking"
+                self.sim_row2_soak_sec = 0.0
+                ev_type = "soil_high" if avg_b >= high_b else "target_volume"
+                ev = {
+                    "device_id": self.target_dev_id,
+                    "recorded_at": now_iso,
+                    "row": 2,
+                    "type": ev_type,
+                    "liters": round(self.sim_rows[1]["daily_l"], 2),
+                    "detail": {"reason": stop_reason_b}
+                }
+                self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+                print(f"\n{C.GREEN}{C.BOLD}[AUTO ENGINE] >>> {stop_reason_b} -> ĐÓNG VAN 2 (VÀO GIAI ĐOẠN SOAKING)!{C.RESET}")
+
+                if not any(r["valve"] for r in self.sim_rows) and self.sim_pump:
+                    self.sim_pump = False
+                    ev_p = {
+                        "device_id": self.target_dev_id,
+                        "recorded_at": now_iso,
+                        "row": 0,
+                        "type": "pump_off",
+                        "liters": None,
+                        "detail": {"reason": "Tất cả van đã đóng -> Tắt bơm an toàn"}
+                    }
+                    self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev_p), qos=1)
+                    print(f"{C.GREEN}{C.BOLD}[AUTO ENGINE] >>> Tất cả các van đều đã đóng -> TỰ ĐỘNG TẮT BƠM (Safety Interlock)!{C.RESET}")
+                self._publish_sim_telemetry()
+
+        # ------------------------------------------------------------------
+        # HÀNG C (Row 3): Cảm biến độ ẩm đất C + Bù VPD khí hậu
+        # ------------------------------------------------------------------
+        if self.sim_rows[2]["mode"] == "soaking":
+            self.sim_row3_soak_sec += dt
+            soak_limit_c = float(self.sim_config.get("soakSeconds", [1800, 1800])[1])
+            if self.sim_row3_soak_sec >= soak_limit_c:
+                self.sim_rows[2]["mode"] = "idle"
+                self.sim_row3_soak_sec = 0.0
+                print(f"{C.GREEN}[AUTO ENGINE] Hàng C kết thúc thời gian ngâm (soak), trở về IDLE{C.RESET}")
+
+        vpd_hot = float(self.sim_config.get("vpdHot", 1.5))
+        vpd_boost = float(self.sim_config.get("vpdThresholdBoost", 8.0)) if self.sim_vpd >= vpd_hot else 0.0
+        vol_boost = (1.0 + float(self.sim_config.get("vpdVolumeBoost", 0.35))) if self.sim_vpd >= vpd_hot else 1.0
+
+        avg_c = (self.sim_soil[2] + self.sim_soil[3]) / 2.0
+        low_c = float(self.sim_config.get("low", [35.0, 38.0])[1])
+        high_c = float(self.sim_config.get("high", [55.0, 58.0])[1])
+        target_c = float(self.sim_config.get("targetL", [22.0, 2.0, 2.0])[2]) * vol_boost
+        max_sec_c = float(self.sim_config.get("maxSeconds", [900, 900, 900])[2])
+
+        if self.sim_rows[2]["mode"] not in ("fault", "soaking"):
+            if not self.sim_rows[2]["valve"] and avg_c < (low_c + vpd_boost):
+                self.sim_rows[2]["mode"] = "auto"
+                self.sim_rows[2]["valve"] = True
+                self.sim_row3_elapsed_sec = 0.0
+                self.sim_row3_start_l = self.sim_rows[2]["daily_l"]
+                self.sim_pump = True
+                self.sim_rows[2]["flow_lpm"] = 1.8
+                ev = {
+                    "device_id": self.target_dev_id,
+                    "recorded_at": now_iso,
+                    "row": 3,
+                    "type": "auto_start",
+                    "liters": None,
+                    "detail": {"reason": f"Độ ẩm C thấp ({avg_c:.1f}% < {low_c + vpd_boost:.1f}% kèm bù VPD {vpd_boost:.1f}%)"}
+                }
+                self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+                print(f"\n{C.GREEN}{C.BOLD}[AUTO ENGINE] >>> ĐỘ ẨM HÀNG C THẤP ({avg_c:.1f}%) -> MỞ VAN 3 & BẬT BƠM!{C.RESET}")
+                self._publish_sim_telemetry()
+
+        if self.sim_rows[2]["mode"] == "auto" and self.sim_rows[2]["valve"]:
+            self.sim_row3_elapsed_sec += dt
+            self.sim_soil[2] = min(85.0, self.sim_soil[2] + 0.15 * dt)
+            self.sim_soil[3] = min(85.0, self.sim_soil[3] + 0.15 * dt)
+            avg_c = (self.sim_soil[2] + self.sim_soil[3]) / 2.0
+
+            stop_row3 = False
+            stop_reason_c = "Hàng C hoàn tất"
+            if (self.sim_rows[2]["daily_l"] - self.sim_row3_start_l) >= target_c:
+                stop_row3 = True
+                stop_reason_c = f"Hàng C đạt thể tích ({target_c:.2f} L)"
+            elif avg_c >= (high_c + vpd_boost):
+                stop_row3 = True
+                stop_reason_c = f"Độ ẩm C đã đủ ẩm ({avg_c:.1f}% >= {high_c + vpd_boost:.1f}%)"
+            elif max_sec_c > 0 and self.sim_row3_elapsed_sec >= max_sec_c:
+                stop_row3 = True
+                stop_reason_c = f"Hàng C vượt thời gian tối đa ({int(max_sec_c)} s)"
+
+            if stop_row3:
+                self.sim_rows[2]["valve"] = False
+                self.sim_rows[2]["flow_lpm"] = 0.0
+                self.sim_rows[2]["mode"] = "soaking"
+                self.sim_row3_soak_sec = 0.0
+                ev_type = "soil_high" if avg_c >= (high_c + vpd_boost) else "target_volume"
+                ev = {
+                    "device_id": self.target_dev_id,
+                    "recorded_at": now_iso,
+                    "row": 3,
+                    "type": ev_type,
+                    "liters": round(self.sim_rows[2]["daily_l"], 2),
+                    "detail": {"reason": stop_reason_c}
+                }
+                self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+                print(f"\n{C.GREEN}{C.BOLD}[AUTO ENGINE] >>> {stop_reason_c} -> ĐÓNG VAN 3 (VÀO GIAI ĐOẠN SOAKING)!{C.RESET}")
+
+                if not any(r["valve"] for r in self.sim_rows) and self.sim_pump:
+                    self.sim_pump = False
+                    ev_p = {
+                        "device_id": self.target_dev_id,
+                        "recorded_at": now_iso,
+                        "row": 0,
+                        "type": "pump_off",
+                        "liters": None,
+                        "detail": {"reason": "Tất cả van đã đóng -> Tắt bơm an toàn"}
+                    }
+                    self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev_p), qos=1)
+                    print(f"{C.GREEN}{C.BOLD}[AUTO ENGINE] >>> Tất cả các van đều đã đóng -> TỰ ĐỘNG TẮT BƠM (Safety Interlock)!{C.RESET}")
+                self._publish_sim_telemetry()
+
     def _publish_sim_telemetry(self):
         import math, random
         now_dt = datetime.now(timezone.utc).astimezone()
         now_iso = now_dt.isoformat(timespec="seconds")
         rtc_time = now_dt.strftime("%H:%M:%S")
 
-        t = round(29.4 + random.uniform(-0.3, 0.3), 1)
-        h = round(71.0 + random.uniform(-0.8, 0.8), 1)
-        es = 0.6108 * math.exp((17.27 * t) / (t + 237.3))
-        ea = es * (h / 100.0)
-        vpd = round(max(0.0, es - ea), 2)
+        self.sim_temp = round(29.4 + random.uniform(-0.3, 0.3), 1)
+        self.sim_rh = round(71.0 + random.uniform(-0.8, 0.8), 1)
+        es = 0.6108 * math.exp((17.27 * self.sim_temp) / (self.sim_temp + 237.3))
+        ea = es * (self.sim_rh / 100.0)
+        self.sim_vpd = round(max(0.0, es - ea), 2)
 
-        s0 = round(42.5 + random.uniform(-0.2, 0.2), 1)
-        s1 = round(44.0 + random.uniform(-0.2, 0.2), 1)
-        s2 = round(46.0 + random.uniform(-0.2, 0.2), 1)
-        s3 = round(48.0 + random.uniform(-0.2, 0.2), 1)
+        s0 = round(self.sim_soil[0] + random.uniform(-0.1, 0.1), 1)
+        s1 = round(self.sim_soil[1] + random.uniform(-0.1, 0.1), 1)
+        s2 = round(self.sim_soil[2] + random.uniform(-0.1, 0.1), 1)
+        s3 = round(self.sim_soil[3] + random.uniform(-0.1, 0.1), 1)
 
         for r in self.sim_rows:
             if r["valve"] and self.sim_pump:
-                r["daily_l"] = round(r["daily_l"] + 0.09, 2)
                 r["flow_lpm"] = 1.8
             else:
                 r["flow_lpm"] = 0.0
@@ -474,9 +806,9 @@ class FullSystemTester:
             "seq": self.sim_seq,
             "recorded_at": now_iso,
             "soil_pct": [s0, s1, s2, s3],
-            "temp_c": t,
-            "rh_pct": h,
-            "vpd_kpa": vpd,
+            "temp_c": self.sim_temp,
+            "rh_pct": self.sim_rh,
+            "vpd_kpa": self.sim_vpd,
             "tank_ok": True,
             "pump_on": self.sim_pump,
             "control_mode": self.sim_mode,
@@ -489,9 +821,20 @@ class FullSystemTester:
         self.client.publish(topic_data, json.dumps(telemetry), qos=1)
 
     def _sim_loop(self):
+        last_tick = time.time()
+        last_publish = 0.0
         while self.simulating:
-            self._publish_sim_telemetry()
-            time.sleep(3.0)
+            now = time.time()
+            dt = now - last_tick
+            last_tick = now
+
+            self._evaluate_sim_auto_physics(dt)
+
+            if now - last_publish >= 3.0:
+                self._publish_sim_telemetry()
+                last_publish = now
+
+            time.sleep(0.5)
 
     def run_automated_e2e_test(self):
         """Kịch bản kiểm thử tự động toàn diện"""
