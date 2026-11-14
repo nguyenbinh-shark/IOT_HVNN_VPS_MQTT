@@ -52,12 +52,24 @@ class C:
     RESET     = '\033[0m'
 
 
-# Cấu hình mặc định khớp với firmware STM32 & Backend VPS
-DEFAULT_BROKER      = "m12dfadd.ala.asia-southeast1.emqxsl.com"
-DEFAULT_PORT        = 8883
-DEFAULT_USERNAME    = "tomato"
-DEFAULT_PASSWORD    = "tomato"
-DEFAULT_DEVICE_ID   = "stm32_hvnn_test_01"
+# ==============================================================================
+# CẤU HÌNH GỐC NGUYÊN BẢN TỪ FIRMWARE STM32
+# (Core/Inc/ & Drivers/EC600N/Inc/ec600n_config.h)
+# ==============================================================================
+EC600N_MQTT_BROKER_HOST   = "m12dfadd.ala.asia-southeast1.emqxsl.com"
+EC600N_MQTT_BROKER_PORT   = 8883
+EC600N_DEVICE_ID          = "stm32_hvnn_test_01"
+EC600N_MQTT_CLIENT_ID     = "ec600n_" + EC600N_DEVICE_ID  # ec600n_stm32_hvnn_test_01
+EC600N_MQTT_USERNAME      = "STM32F4"
+EC600N_MQTT_PASSWORD      = "1"
+EC600N_MQTT_KEEPALIVE_SEC = 60
+
+# Các topic chuẩn định nghĩa trong ec600n_config.h
+EC600N_TOPIC_DATA         = f"iot/devices/{EC600N_DEVICE_ID}/data"
+EC600N_TOPIC_COMMAND      = f"iot/devices/{EC600N_DEVICE_ID}/command"
+EC600N_TOPIC_CONFIG       = f"iot/devices/{EC600N_DEVICE_ID}/config"
+EC600N_TOPIC_STATUS       = f"iot/devices/{EC600N_DEVICE_ID}/status"
+EC600N_TOPIC_EVENTS       = f"iot/devices/{EC600N_DEVICE_ID}/events"
 
 
 def make_mqtt_client(client_id: str) -> mqtt.Client:
@@ -72,30 +84,31 @@ def ts_now() -> str:
 
 
 class FullSystemTester:
-    def __init__(self, broker: str = DEFAULT_BROKER, port: int = DEFAULT_PORT,
-                 user: str = DEFAULT_USERNAME, password: str = DEFAULT_PASSWORD,
-                 target_dev_id: str = DEFAULT_DEVICE_ID):
+    def __init__(self, broker: str = EC600N_MQTT_BROKER_HOST, port: int = EC600N_MQTT_BROKER_PORT,
+                 user: str = EC600N_MQTT_USERNAME, password: str = EC600N_MQTT_PASSWORD,
+                 target_dev_id: str = EC600N_DEVICE_ID):
         self.broker = broker
         self.port = port
         self.username = user
         self.password = password
         self.target_dev_id = target_dev_id
 
-        # Topics wildcard để bắt cả stm32_hvnn_test_01 và stm32_01 nếu frontend gửi nhầm
+        # Topics subscribe
         self.topic_sub_all_status  = "iot/devices/+/status"
         self.topic_sub_all_data    = "iot/devices/+/data"
         self.topic_sub_all_events  = "iot/devices/+/events"
         self.topic_sub_all_command = "iot/devices/+/command"
         self.topic_sub_all_config  = "iot/devices/+/config"
 
-        # Topics publish mặc định
-        self.topic_pub_cmd = f"iot/devices/{self.target_dev_id}/command"
-        self.topic_pub_cfg = f"iot/devices/{self.target_dev_id}/config"
+        # Topics publish chuẩn từ firmware
+        self.topic_pub_cmd = EC600N_TOPIC_COMMAND
+        self.topic_pub_cfg = EC600N_TOPIC_CONFIG
 
-        client_id = f"tester_{uuid.uuid4().hex[:6]}"
+        # Client ID cho kênh Monitor từ PC (thêm hậu tố _mon để không đá văng mạch thật nếu cả 2 cùng online)
+        client_id = f"{EC600N_MQTT_CLIENT_ID}_mon"
         self.client = make_mqtt_client(client_id)
         if self.username:
-            self.client.username_pw_set(self.username, self.password or None)
+            self.client.username_pw_set(self.username, self.password)
 
         # TLS 1.2 cho port 8883
         if self.port == 8883:
@@ -532,7 +545,7 @@ def print_cheat_sheet():
 
 
 def main():
-    print(f"\n{C.BOLD}Đang kết nối tới MQTT Broker {DEFAULT_BROKER}:{DEFAULT_PORT}...{C.RESET}")
+    print(f"\n{C.BOLD}Đang kết nối tới MQTT Broker {EC600N_MQTT_BROKER_HOST}:{EC600N_MQTT_BROKER_PORT}...{C.RESET}")
     tester = FullSystemTester()
 
     if not tester.start():
