@@ -342,7 +342,9 @@ class FullSystemTester:
         now_iso = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
         if act == "start" and row in (1, 2, 3):
             self.sim_rows[row - 1]["valve"] = True
-            self.sim_pump = True
+            self.sim_rows[row - 1]["mode"] = "manual"
+            # CHỈ MỞ VAN, KHÔNG BẬT BƠM (Đúng chuẩn firmware C và thủy lực an toàn)
+            self.sim_rows[row - 1]["flow_lpm"] = 1.8 if self.sim_pump else 0.0
             ev = {
                 "device_id": self.target_dev_id,
                 "recorded_at": now_iso,
@@ -355,6 +357,9 @@ class FullSystemTester:
 
         elif act == "stop" and row in (1, 2, 3):
             self.sim_rows[row - 1]["valve"] = False
+            self.sim_rows[row - 1]["flow_lpm"] = 0.0
+            self.sim_rows[row - 1]["mode"] = "idle"
+            # Khóa an toàn: Nếu đóng hết cả 3 van thì tự tắt bơm để tránh nổ ống
             if not any(r["valve"] for r in self.sim_rows):
                 self.sim_pump = False
             ev = {
@@ -407,6 +412,9 @@ class FullSystemTester:
         elif act == "pump_on":
             if any(r["valve"] for r in self.sim_rows):
                 self.sim_pump = True
+                for r in self.sim_rows:
+                    if r["valve"]:
+                        r["flow_lpm"] = 1.8
                 ev = {
                     "device_id": self.target_dev_id,
                     "recorded_at": now_iso,
@@ -592,9 +600,11 @@ def print_cheat_sheet():
   {C.CYAN}• Script đang chạy và sẽ in ngay lập tức mọi lệnh & phản hồi.     {C.RESET}
   {C.CYAN}• Hoặc bạn có thể gõ các phím tắt sau vào Terminal rồi bấm Enter: {C.RESET}
 
-    {C.GREEN}'1'{C.RESET}       : Mở van Hàng 1 (PB5) + Tự bật Bơm (PB4)
-    {C.GREEN}'2'{C.RESET}       : Mở van Hàng 2 (PB8) + Tự bật Bơm (PB4)
-    {C.GREEN}'3'{C.RESET}       : Mở van Hàng 3 (PB9) + Tự bật Bơm (PB4)
+    {C.GREEN}'1'{C.RESET}       : Mở van Hàng 1 (PB5)
+    {C.GREEN}'2'{C.RESET}       : Mở van Hàng 2 (PB8)
+    {C.GREEN}'3'{C.RESET}       : Mở van Hàng 3 (PB9)
+    {C.GREEN}'p'{C.RESET}       : Bật Bơm PB4 (chỉ khi có van mở)
+    {C.YELLOW}'poff'{C.RESET}    : Tắt Bơm PB4
     {C.YELLOW}'0'{C.RESET}       : Dừng khẩn cấp / Tắt tất cả các van và Bơm
     {C.CYAN}'sim'{C.RESET}     : BẬT/TẮT GIẢ LẬP phát Telemetry liên tục (3s/lần) lên Web HMI
     {C.BLUE}'auto'{C.RESET}    : Đổi sang Chế độ Tự động (Auto Mode)
@@ -652,6 +662,12 @@ def main():
                 tester.send_command({"action": "stop", "row": 1})
                 tester.send_command({"action": "stop", "row": 2})
                 tester.send_command({"action": "stop", "row": 3})
+                tester.send_command({"action": "pump_off"})
+
+            elif user_cmd in ['p', 'pump', 'pump_on']:
+                tester.send_command({"action": "pump_on"})
+
+            elif user_cmd in ['poff', 'pump_off']:
                 tester.send_command({"action": "pump_off"})
 
             elif user_cmd == 'sim':
