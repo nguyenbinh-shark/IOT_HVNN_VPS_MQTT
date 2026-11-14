@@ -8,9 +8,10 @@ import json
 import logging
 import os
 import ssl
+import time
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Dict, Optional
 
 import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
@@ -61,6 +62,7 @@ class MQTTHandler:
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
         self.client.on_disconnect = self.on_disconnect
+        self.last_rtc_sync: Dict[str, float] = {}
 
     def is_configured(self) -> bool:
         return bool(self.broker) and "your-cluster" not in self.broker
@@ -193,6 +195,10 @@ class MQTTHandler:
                         "timestamp": datetime.now(timezone.utc).isoformat(),
                     },
                 )
+
+            # Tự động đồng bộ giờ RTC từ Server tới STM32 ngay khi thiết bị chuyển trạng thái ONLINE
+            if status_norm == "online":
+                self.sync_device_rtc(device_id)
         except Exception as exc:
             db.rollback()
             logger.error("Lỗi cập nhật status thiết bị %s: %s", device_id, exc)
@@ -358,6 +364,11 @@ class MQTTHandler:
         finally:
             db.close()
 
+        # Tự động đồng bộ lại giờ RTC định kỳ mỗi 1 giờ (3600s) để bù trừ trôi thạch anh
+        last_sync = self.last_rtc_sync.get(device_id, 0.0)
+        if (time.time() - last_sync) >= 3600.0:
+            self.sync_device_rtc(device_id)
+
     def handle_event(self, device_id: str, data: dict):
         now_dt = datetime.now(timezone.utc)
         now_iso = now_dt.isoformat()
@@ -457,6 +468,21 @@ class MQTTHandler:
         message = json.dumps(config_payload, ensure_ascii=False)
         res = self.client.publish(topic, message, qos=1, retain=True)
         return res.rc == mqtt.MQTT_ERR_SUCCESS
+
+    def sync_device_rtc(self, device_id: str) -> bool:
+        """Tự động đồng bộ giờ RTC từ Server tới STM32 qua giao thức MQTT."""
+        now_dt = datetime.now(timezone.utc)
+        payload = {
+            "action": "sync_rtc",
+            "epoch": int(now_dt.timestamp()),
+            "iso": now_dt.astimezone().isoformat(timespec="seconds"),
+        }
+        sent = self.publish_command(device_id, payload)
+        if sent:
+            self.last_rtc_sync[device_id] = time.time()
+            logger.info("[Auto RTC Sync] Đã gửi lệnh sync_rtc tự động cho %s: %s (epoch=%s)",
+                        device_id, payload["iso"], payload["epoch"])
+        return sent
 
 
 mqtt_handler = MQTTHandler()

@@ -619,9 +619,14 @@ void irrigation_set_rtc_iso(const char *iso_str)
 void irrigation_sync_time_from_ec600n(const ec600n_time_t *time)
 {
     if (time == NULL) return;
+    if (time->year < 2024) {
+        ec600n_log("[IRRIGATION RTC] Cellular time not ready yet (year=%u), skipping sync\r\n", time->year);
+        return;
+    }
     rtc_set_datetime(time->year, time->month, time->day,
                      time->hour, time->minute, time->second);
-    ec600n_log("[IRRIGATION RTC] Hardware RTC set from EC600N cellular clock\r\n");
+    ec600n_log("[IRRIGATION RTC] Hardware RTC synchronized to network clock: %04u-%02u-%02u %02u:%02u:%02u\r\n",
+               time->year, time->month, time->day, time->hour, time->minute, time->second);
 }
 
 void irrigation_get_iso_timestamp(char *buf, size_t max_len)

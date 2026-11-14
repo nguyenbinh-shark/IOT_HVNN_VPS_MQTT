@@ -509,18 +509,20 @@ int main(void)
 
       /* Outbound MQTT serialized publisher (only when modem is READY and CONNECTED) */
       if (EC600N_IsMQTTConnected() && EC600N_IsReady()) {
+        static uint32_t s_last_network_sync_tick = 0;
+        /* Tự động đồng bộ giờ RTC từ mạng 4G/NTP khi vừa kết nối hoặc định kỳ mỗi 1 giờ để chống trôi thạch anh */
+        if (s_last_network_sync_tick == 0 || (now - s_last_network_sync_tick >= 3600000)) {
+          s_last_network_sync_tick = now;
+          ec600n_time_t nitz_time;
+          if (ec600n_get_time(&g_ec600n_dev, &nitz_time) == EC600N_OK && nitz_time.year >= 2024) {
+            irrigation_sync_time_from_ec600n(&nitz_time);
+          }
+        }
+
         if (!initial_telemetry_sent) {
           initial_telemetry_sent = true;
           last_telemetry_tick = now;
           s_last_telemetry_sent_tick = now;
-
-          /* Try syncing RTC from cellular network clock if not already cloud-synced */
-          if (!rtc_is_synced()) {
-            ec600n_time_t nitz_time;
-            if (ec600n_get_time(&g_ec600n_dev, &nitz_time) == EC600N_OK) {
-              irrigation_sync_time_from_ec600n(&nitz_time);
-            }
-          }
 
           ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
           send_telemetry_publish();

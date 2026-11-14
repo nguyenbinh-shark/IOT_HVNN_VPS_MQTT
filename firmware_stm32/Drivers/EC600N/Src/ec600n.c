@@ -380,9 +380,10 @@ void EC600N_Process(void)
             }
             break;
 
-        /* Enable verbose error reporting (AT+CMEE=2) */
+        /* Enable verbose error reporting (AT+CMEE=2) & Automatic Network Time Sync (AT+CTZU=3) */
         case EC600N_STATE_CMEE_CONFIG:
             ec600n_parser_send_cmd("AT+CMEE=2", "OK", NULL, 0, 1000);
+            ec600n_parser_send_cmd("AT+CTZU=3", "OK", NULL, 0, 1000);
             transition_to_state(EC600N_STATE_GET_INFO);
             break;
 
@@ -505,6 +506,8 @@ void EC600N_Process(void)
         case EC600N_STATE_CHECK_IP:
             if (query_pdp_ip()) {
                 ec600n_log("[EC600N] PDP Active! Assigned IP: %s\r\n", g_ec600n_dev.net_info.ip_address);
+                /* Tự động kích hoạt đồng bộ giờ NTP qua mạng 4G */
+                ec600n_sync_ntp(&g_ec600n_dev, "pool.ntp.org");
                 transition_to_state(EC600N_STATE_CONFIG_TLS);
             } else {
                 transition_to_state(EC600N_STATE_ACTIVATE_PDP);
@@ -890,6 +893,20 @@ ec600n_err_t ec600n_get_time(ec600n_device_t *dev, ec600n_time_t *time)
                 return EC600N_OK;
             }
         }
+    }
+    return EC600N_ERR_AT_ERROR;
+}
+
+ec600n_err_t ec600n_sync_ntp(ec600n_device_t *dev, const char *server)
+{
+    (void)dev;
+    char cmd[64];
+    const char *srv = (server && server[0]) ? server : "pool.ntp.org";
+    snprintf(cmd, sizeof(cmd), "AT+QNTP=%u,\"%s\",123,1", (unsigned int)EC600N_PDP_CONTEXT_ID, srv);
+    ec600n_log("[EC600N NTP] Syncing clock via 4G NTP server '%s'...\r\n", srv);
+    char resp[64];
+    if (ec600n_parser_send_cmd(cmd, "OK", resp, sizeof(resp), 3000) == EC600N_OK) {
+        return EC600N_OK;
     }
     return EC600N_ERR_AT_ERROR;
 }

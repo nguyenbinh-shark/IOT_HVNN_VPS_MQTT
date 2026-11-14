@@ -167,6 +167,7 @@ ec600n_err_t ec600n_wait_network_registered(ec600n_device_t *dev, uint32_t timeo
 ec600n_err_t ec600n_activate_pdp(ec600n_device_t *dev, const char *apn, const char *user, const char *pwd);
 ec600n_err_t ec600n_get_ip(ec600n_device_t *dev, char *ip_buf, uint8_t max_len);
 ec600n_err_t ec600n_get_time(ec600n_device_t *dev, ec600n_time_t *time);
+ec600n_err_t ec600n_sync_ntp(ec600n_device_t *dev, const char *server);
 ec600n_err_t ec600n_ping(ec600n_device_t *dev, const char *host, uint32_t *rtt_ms);
 
 typedef struct {
