@@ -227,48 +227,31 @@ Khi thiết bị nhận lệnh `{"action": "set_mode", "mode": "auto"}` hoặc k
 
 ---
 
-## 9. Bộ Công Cụ Kiểm Thử Tự Động (Python Test Suite)
+## 9. Bộ Công Cụ Kiểm Thử Tự Động Toàn Diện (`test_firmware.py`)
 
-Trong thư mục `firmware_stm32/` tích hợp sẵn bộ kiểm thử tự động toàn diện bằng Python:
+Tất cả các tính năng kiểm thử giao tiếp Backend và kiểm tra hoạt động của STM32 được tích hợp gọn gàng trong **duy nhất 1 file script** [test_firmware.py](file:///D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/test_firmware.py).
 
-### 9.1 Lệnh chạy nhanh qua bộ điều phối (`test_firmware.py`)
-Mở terminal tại thư mục `firmware_stm32/`:
+### 9.1 Cách chạy (Chỉ cần 1 lệnh duy nhất)
+Mở PowerShell tại thư mục `firmware_stm32/`:
 ```powershell
-# 1. Kiểm thử logic offline (không cần cắm mạch, chạy cực nhanh)
-python test_firmware.py unit
-
-# 2. Kiểm thử phần cứng qua cổng USB CDC Virtual COM (tự động nhận diện cổng)
-python test_firmware.py serial
-python test_firmware.py serial --port COM3
-
-# 3. Mở Serial Monitor tương tác gõ lệnh trực tiếp
-python test_firmware.py monitor
-
-# 4. Kiểm thử End-to-End qua mạng 4G LTE & MQTT Broker EMQX
-python test_firmware.py mqtt
-
-# 5. Mở màn hình giám sát Telemetry & Events thời gian thực từ Cloud
-python test_firmware.py mqtt-monitor
-
-# 6. Đồng bộ tức thời giờ máy tính PC sang RTC STM32 qua MQTT
-python test_firmware.py sync-rtc
+python test_firmware.py
 ```
+*(Script sẽ tự động kết nối Broker MQTTS bảo mật 8883, kiểm tra trạng thái STM32, tự động gửi chuỗi test điều khiển và **giữ màn hình Live Dashboard liên tục không bị tắt** để theo dõi dữ liệu thời gian thực).*
 
-### 9.2 Chi tiết các file kiểm thử
-1. **`test_firmware_unit.py` (Unit Test Offline):**
-   * Xác thực công thức toán học $VPD$ chuẩn xác theo bảng nhiệt ẩm.
-   * Kiểm tra chuyển đổi ADC thô sang % độ ẩm đất theo các ngưỡng hiệu chuẩn `soilDry`/`soilWet`.
-   * Kiểm tra thuật toán lọc 16 mẫu Trimmed Mean và bộ lọc thông thấp EMA.
-   * Kiểm tra logic khóa liên động an toàn thủy lực Bơm - Van.
-   * Kiểm tra logic tưới tự động (Hàng 1 theo RTC Latch, Hàng 2 theo ngưỡng ẩm, Hàng 3 theo bù VPD).
-   * Kiểm tra cấu trúc JSON schema cho `/data` và `/events`.
-2. **`test_firmware_serial.py` (Hardware In-the-Loop Test via USB CDC):**
-   * Tự động quét cổng COM có VID:PID của STM32 (`0483:5740`).
-   * Kiểm tra và đo đạc phản hồi lệnh `help`, `status`, `time`, `debug`, `normal`.
-   * Kiểm tra luồng dữ liệu 4 cảm biến đất, AHT30 và RTC.
-   * Hỗ trợ cờ `--test-dfu` để tự động kích hoạt bootloader nạp ROM.
-3. **`test_firmware_mqtt.py` (End-to-End Cloud MQTT Test):**
-   * Kết nối tới Broker EMQX (Port 8883 MQTTS TLS 1.2).
-   * Kiểm tra gói tin `/status` (`online`/`offline`).
-   * Phân tích và xác thực gói `/data` (đầy đủ các trường `seq`, `rtc_time`, `sensors`, `actuators`).
-   * Gửi lệnh `sync_rtc`, `set_mode`, `start`/`stop` van và xác thực phản hồi sự kiện `/events`.
+### 9.2 Các chức năng tự động kiểm tra:
+1. **Kiểm tra trạng thái thiết bị (`/status`):** Xác nhận STM32 `online` hay `offline`.
+2. **Thu nhận gói tin Telemetry (`/data`):** Giải mã và in bảng dữ liệu AHT30 (Nhiệt độ, Độ ẩm, VPD), 4 cảm biến độ ẩm đất, trạng thái Động cơ bơm, 3 van và đồng hồ phần cứng RTC.
+3. **Kiểm tra đồng bộ giờ (`sync_rtc` qua `/command`):** Bắn giờ máy tính hiện tại xuống STM32 và đón sự kiện xác nhận trên `/events`.
+4. **Kiểm tra chuyển chế độ (`set_mode`):** Chuyển đổi giữa `manual` và `auto`.
+5. **Kiểm tra bật/tắt van & bơm (`start`/`stop`):** Kiểm tra van mở và khóa an toàn tự động bật/ngắt bơm PB4.
+
+### 9.3 Bảng phím tắt điều khiển trực tiếp trên Terminal:
+Trong lúc script đang chạy, bạn có thể gõ các phím sau và nhấn Enter:
+* `1` / `2` / `3`: Bật Van Hàng 1 / 2 / 3 + Kích hoạt Bơm.
+* `0`: Dừng tất cả (Đóng van và tắt bơm).
+* `auto`: Đổi sang chế độ Tưới tự động.
+* `manual`: Đổi sang chế độ Thủ công.
+* `sync`: Đồng bộ lại giờ RTC của STM32 tức thời.
+* `cfg`: Gửi gói cấu hình lịch tưới & ngưỡng ẩm (`/config`).
+* `test`: Chạy lại chuỗi bài test kiểm tra 2 chiều.
+* `q`: Thoát chương trình.

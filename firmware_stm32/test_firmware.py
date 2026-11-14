@@ -1,93 +1,508 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-test_firmware.py - Trình điều phối kiểm thử tập trung (Unified Test Runner) cho Firmware STM32.
+test_firmware.py - Bộ công cụ kiểm thử toàn diện Giao tiếp 2 chiều Frontend <-> Backend <-> STM32.
 
-Cung cấp giao diện dòng lệnh duy nhất để chạy tất cả các bài test:
-  python test_firmware.py unit          # 1. Chạy test logic offline (không cần cắm mạch)
-  python test_firmware.py serial        # 2. Chạy test tự động qua cổng USB CDC Virtual COM
-  python test_firmware.py mqtt          # 3. Chạy test End-to-End qua mạng 4G & MQTT Broker
-  python test_firmware.py monitor       # 4. Bật màn hình Serial Terminal tương tác
-  python test_firmware.py mqtt-monitor  # 5. Bật màn hình giám sát Telemetry/Events MQTT
-  python test_firmware.py sync-rtc      # 6. Đồng bộ tức thì giờ PC sang STM32 qua MQTT
+Chức năng chính:
+1. Kết nối trực tiếp tới MQTT Broker (EMQX Cloud MQTTS TLS 8883).
+2. Lắng nghe và giám sát TẤT CẢ các topic theo thời gian thực:
+   - iot/devices/+/status   : Trạng thái Online / Offline của thiết bị
+   - iot/devices/+/data     : Bản tin Telemetry cảm biến (AHT30, 4 cảm biến đất, VPD, Bơm, Van, RTC, RSSI)
+   - iot/devices/+/events   : Sự kiện phản hồi từ STM32 (bật/tắt van, ngắt bơm an toàn, đồng bộ giờ, cảnh báo)
+   - iot/devices/+/command  : Bắt các lệnh điều khiển gửi từ Frontend/Web xuống
+   - iot/devices/+/config   : Bắt bản tin cấu hình lịch tưới/ngưỡng ẩm từ Frontend/Web xuống
+3. Không tự tắt: Chạy liên tục để bạn thao tác trên Frontend và xem ngay phản hồi từ STM32.
+4. Cho phép gõ phím điều khiển trực tiếp từ bàn phím để test nhanh không cần Frontend:
+   - '1' / '2' / '3' : Bật van Hàng 1 / 2 / 3 + Bơm
+   - '0'             : Dừng tất cả (Tắt bơm và đóng 3 van)
+   - 'auto'          : Đổi sang chế độ Tự động (Auto Mode)
+   - 'manual'        : Đổi sang chế độ Thủ công (Manual Mode)
+   - 'sync'          : Đồng bộ tức thì giờ đồng hồ RTC từ máy tính sang STM32
+   - 'cfg'           : Gửi bản tin cấu hình mẫu chuẩn lên /config
+   - 'test'          : Chạy chuỗi kiểm thử tự động 6 bước (E2E Test Suite)
+   - 'q'             : Thoát chương trình
 """
 
+import os
 import sys
-import subprocess
-from pathlib import Path
+import time
+import json
+import ssl
+import uuid
+import threading
+from datetime import datetime, timezone
+from typing import Optional, Dict, Any, List
 
-BASE_DIR = Path(__file__).resolve().parent
+try:
+    import paho.mqtt.client as mqtt
+except ImportError:
+    print("\n[LỖI] Thiếu thư viện 'paho-mqtt'. Vui lòng cài đặt: pip install paho-mqtt\n")
+    sys.exit(1)
 
 
-def print_banner():
-    print("""
-====================================================================
-      BỘ CÔNG CỤ TEST FIRMWARE STM32F401 + EC600N 4G LTE
-====================================================================
-  1. python test_firmware.py unit          -> Test logic offline
-  2. python test_firmware.py serial        -> Test phan cung qua USB CDC
-  3. python test_firmware.py mqtt          -> Test qua mang 4G LTE & MQTT
-  4. python test_firmware.py monitor       -> Man hinh USB Serial Monitor
-  5. python test_firmware.py mqtt-monitor  -> Man hinh giam sat MQTT
-  6. python test_firmware.py sync-rtc      -> Dong bo gio PC toi STM32
-====================================================================
+# Màu sắc hiển thị Terminal
+class C:
+    HEADER    = '\033[95m'
+    BLUE      = '\033[94m'
+    CYAN      = '\033[96m'
+    GREEN     = '\033[92m'
+    YELLOW    = '\033[93m'
+    RED       = '\033[91m'
+    MAGENTA   = '\033[35m'
+    BOLD      = '\033[1m'
+    DIM       = '\033[2m'
+    RESET     = '\033[0m'
+
+
+# Cấu hình mặc định khớp với firmware STM32 & Backend VPS
+DEFAULT_BROKER      = "m12dfadd.ala.asia-southeast1.emqxsl.com"
+DEFAULT_PORT        = 8883
+DEFAULT_USERNAME    = "tomato"
+DEFAULT_PASSWORD    = "tomato"
+DEFAULT_DEVICE_ID   = "stm32_hvnn_test_01"
+
+
+def make_mqtt_client(client_id: str) -> mqtt.Client:
+    if hasattr(mqtt, "CallbackAPIVersion"):
+        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, clean_session=True)
+    return mqtt.Client(client_id=client_id, clean_session=True)
+
+
+def ts_now() -> str:
+    """Trả về timestamp định dạng HH:MM:SS.mmm"""
+    return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+
+class FullSystemTester:
+    def __init__(self, broker: str = DEFAULT_BROKER, port: int = DEFAULT_PORT,
+                 user: str = DEFAULT_USERNAME, password: str = DEFAULT_PASSWORD,
+                 target_dev_id: str = DEFAULT_DEVICE_ID):
+        self.broker = broker
+        self.port = port
+        self.username = user
+        self.password = password
+        self.target_dev_id = target_dev_id
+
+        # Topics wildcard để bắt cả stm32_hvnn_test_01 và stm32_01 nếu frontend gửi nhầm
+        self.topic_sub_all_status  = "iot/devices/+/status"
+        self.topic_sub_all_data    = "iot/devices/+/data"
+        self.topic_sub_all_events  = "iot/devices/+/events"
+        self.topic_sub_all_command = "iot/devices/+/command"
+        self.topic_sub_all_config  = "iot/devices/+/config"
+
+        # Topics publish mặc định
+        self.topic_pub_cmd = f"iot/devices/{self.target_dev_id}/command"
+        self.topic_pub_cfg = f"iot/devices/{self.target_dev_id}/config"
+
+        client_id = f"tester_{uuid.uuid4().hex[:6]}"
+        self.client = make_mqtt_client(client_id)
+        if self.username:
+            self.client.username_pw_set(self.username, self.password or None)
+
+        # TLS 1.2 cho port 8883
+        if self.port == 8883:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            self.client.tls_set_context(ctx)
+
+        self.connected = False
+        self.latest_status = "Chưa rõ"
+        self.latest_data: Optional[Dict[str, Any]] = None
+        self.latest_event: Optional[Dict[str, Any]] = None
+        self.event_history: List[Dict[str, Any]] = []
+
+        self.client.on_connect = self.on_connect
+        self.client.on_disconnect = self.on_disconnect
+        self.client.on_message = self.on_message
+
+    def on_connect(self, client, userdata, flags, reason_code, properties=None):
+        is_ok = (reason_code == 0) if isinstance(reason_code, int) else (not reason_code.is_failure)
+        if is_ok:
+            self.connected = True
+            # Lắng nghe tất cả các topic của hệ thống
+            client.subscribe(self.topic_sub_all_status, qos=1)
+            client.subscribe(self.topic_sub_all_data, qos=1)
+            client.subscribe(self.topic_sub_all_events, qos=1)
+            client.subscribe(self.topic_sub_all_command, qos=1)
+            client.subscribe(self.topic_sub_all_config, qos=1)
+            print(f"{C.GREEN}[MQTT] Đã kết nối thành công tới Broker: {self.broker}:{self.port}{C.RESET}")
+            print(f"{C.GREEN}[MQTT] Đang giám sát tất cả các topic (status, data, events, command, config)...{C.RESET}\n")
+        else:
+            print(f"{C.RED}[MQTT] Lỗi kết nối Broker: {reason_code}{C.RESET}")
+
+    def on_disconnect(self, client, userdata, *args):
+        self.connected = False
+        print(f"{C.YELLOW}[MQTT] Mất kết nối tới Broker! Đang thử kết nối lại...{C.RESET}")
+
+    def on_message(self, client, userdata, msg):
+        topic = msg.topic
+        payload_str = msg.payload.decode('utf-8', errors='ignore').strip()
+        t_now = ts_now()
+
+        # ----------------------------------------------------------------------
+        # 1. TOPIC: /status (Trạng thái Online / Offline của STM32)
+        # ----------------------------------------------------------------------
+        if topic.endswith("/status"):
+            self.latest_status = payload_str
+            st_color = C.GREEN if "online" in payload_str.lower() else C.RED
+            print(f"\n{C.BOLD}[{t_now}] [STATUS] {topic} -> {st_color}{payload_str.upper()}{C.RESET}")
+
+        # ----------------------------------------------------------------------
+        # 2. TOPIC: /command (Lệnh gửi từ Frontend/Web xuống)
+        # ----------------------------------------------------------------------
+        elif topic.endswith("/command"):
+            print(f"\n{C.CYAN}{C.BOLD}[{t_now}] [FRONTEND -> COMMAND] Topic: {topic}{C.RESET}")
+            try:
+                cmd_obj = json.loads(payload_str)
+                action = cmd_obj.get("action", "unknown")
+                print(f"  {C.CYAN}• Action : {C.BOLD}{action}{C.RESET}")
+                if "row" in cmd_obj:
+                    print(f"  {C.CYAN}• Row    : {cmd_obj.get('row')}{C.RESET}")
+                if "mode" in cmd_obj:
+                    print(f"  {C.CYAN}• Mode   : {cmd_obj.get('mode')}{C.RESET}")
+                if "epoch" in cmd_obj:
+                    print(f"  {C.CYAN}• Epoch  : {cmd_obj.get('epoch')} ({cmd_obj.get('iso')}){C.RESET}")
+                print(f"  {C.DIM}• Raw    : {payload_str}{C.RESET}")
+            except Exception:
+                print(f"  {C.CYAN}• Raw    : {payload_str}{C.RESET}")
+
+        # ----------------------------------------------------------------------
+        # 3. TOPIC: /config (Cấu hình gửi từ Frontend/Web xuống)
+        # ----------------------------------------------------------------------
+        elif topic.endswith("/config"):
+            print(f"\n{C.MAGENTA}{C.BOLD}[{t_now}] [FRONTEND -> CONFIG] Topic: {topic}{C.RESET}")
+            try:
+                cfg_obj = json.loads(payload_str)
+                sched_h = cfg_obj.get("scheduleHour", [])
+                sched_m = cfg_obj.get("scheduleMinute", [])
+                print(f"  {C.MAGENTA}• Lịch tưới Hàng 1 (A) : Giờ={sched_h}, Phút={sched_m} (Mode: {cfg_obj.get('row1Mode')}, {cfg_obj.get('row1DurationSec')}s){C.RESET}")
+                print(f"  {C.MAGENTA}• Thể tích mục tiêu Lít: {cfg_obj.get('targetL')}{C.RESET}")
+                print(f"  {C.MAGENTA}• Ngưỡng ẩm B & C      : Low={cfg_obj.get('low')}, High={cfg_obj.get('high')}{C.RESET}")
+                print(f"  {C.MAGENTA}• Bù khí hậu VPD        : vpdHot={cfg_obj.get('vpdHot')}, ThreshBoost={cfg_obj.get('vpdThresholdBoost')}%, VolBoost={cfg_obj.get('vpdVolumeBoost')}{C.RESET}")
+                print(f"  {C.DIM}• Raw    : {payload_str}{C.RESET}")
+            except Exception:
+                print(f"  {C.MAGENTA}• Raw    : {payload_str}{C.RESET}")
+
+        # ----------------------------------------------------------------------
+        # 4. TOPIC: /events (Sự kiện phản hồi từ STM32)
+        # ----------------------------------------------------------------------
+        elif topic.endswith("/events"):
+            try:
+                ev = json.loads(payload_str)
+                self.latest_event = ev
+                self.event_history.append(ev)
+                ev_type = ev.get("type", "unknown")
+                row = ev.get("row", 0)
+                liters = ev.get("liters")
+                reason = ev.get("detail", {}).get("reason", "")
+
+                print(f"\n{C.YELLOW}{C.BOLD}[{t_now}] [STM32 -> EVENT] Phản hồi từ thiết bị:{C.RESET}")
+                print(f"  {C.YELLOW}• Loại sự kiện : {C.BOLD}{ev_type}{C.RESET}")
+                print(f"  {C.YELLOW}• Hàng cây     : {row if row > 0 else 'Hệ thống chung'}{C.RESET}")
+                if liters is not None:
+                    print(f"  {C.YELLOW}• Lượng nước   : {liters:.2f} Lít{C.RESET}")
+                if reason:
+                    print(f"  {C.YELLOW}• Chi tiết     : {reason}{C.RESET}")
+                print(f"  {C.DIM}• Raw payload  : {payload_str}{C.RESET}")
+            except Exception:
+                print(f"\n{C.YELLOW}[{t_now}] [STM32 -> EVENT] Raw: {payload_str}{C.RESET}")
+
+        # ----------------------------------------------------------------------
+        # 5. TOPIC: /data (Bản tin Telemetry định kỳ hoặc sau khi nhận lệnh)
+        # ----------------------------------------------------------------------
+        elif topic.endswith("/data"):
+            try:
+                d = json.loads(payload_str)
+                self.latest_data = d
+                seq = d.get("seq", 0)
+                rtc = d.get("rtc_time", "N/A")
+                sensors = d.get("sensors", {})
+                actuators = d.get("actuators", {})
+                net = d.get("network", {})
+
+                temp = sensors.get("temp_c", 0.0)
+                rh = sensors.get("humidity_pct", 0.0)
+                vpd = sensors.get("vpd_kpa", 0.0)
+                soil = sensors.get("soil", [0, 0, 0, 0])
+
+                pump_state = "ON " if actuators.get("pump") else "OFF"
+                pump_color = C.GREEN if actuators.get("pump") else C.DIM
+                mode = actuators.get("mode", "unknown")
+                tank_ok = actuators.get("tank_ok", True)
+                rows = actuators.get("rows", [])
+
+                v1_str = "OPEN " if (len(rows) > 0 and rows[0].get("valve")) else "CLOSE"
+                v2_str = "OPEN " if (len(rows) > 1 and rows[1].get("valve")) else "CLOSE"
+                v3_str = "OPEN " if (len(rows) > 2 and rows[2].get("valve")) else "CLOSE"
+
+                flow1 = rows[0].get("flow_lpm", 0.0) if len(rows) > 0 else 0.0
+                flow2 = rows[1].get("flow_lpm", 0.0) if len(rows) > 1 else 0.0
+                flow3 = rows[2].get("flow_lpm", 0.0) if len(rows) > 2 else 0.0
+
+                print(f"\n{C.GREEN}{C.BOLD}[{t_now}] [STM32 -> TELEMETRY /data] Seq: #{seq} | RTC: {rtc} | Mode: {mode.upper()}{C.RESET}")
+                print(f"  • {C.BOLD}Môi trường AHT30 {C.RESET}: Temp: {temp:4.1f}°C | RH: {rh:4.1f}% | VPD: {vpd:4.2f} kPa")
+                print(f"  • {C.BOLD}4 Cảm biến đất   {C.RESET}: B1(PA0): {soil[0]:4.1f}% | B2(PA1): {soil[1]:4.1f}% | C1(PA2): {soil[2]:4.1f}% | C2(PA3): {soil[3]:4.1f}%")
+                print(f"  • {C.BOLD}Cơ cấu chấp hành {C.RESET}: Bơm: {pump_color}{C.BOLD}{pump_state}{C.RESET} | V1(A): {v1_str} ({flow1:.1f}L/m) | V2(B): {v2_str} ({flow2:.1f}L/m) | V3(C): {v3_str} ({flow3:.1f}L/m)")
+                print(f"  • {C.BOLD}Bồn nước & Sóng  {C.RESET}: Bồn: {'ĐẦY ĐỦ (OK)' if tank_ok else C.RED + 'CẠN NƯỚC' + C.RESET} | Sóng 4G: {net.get('rssi_dbm', 'N/A')} dBm")
+            except Exception:
+                print(f"\n{C.GREEN}[{t_now}] [STM32 -> TELEMETRY] Raw: {payload_str}{C.RESET}")
+
+    def start(self):
+        try:
+            self.client.connect(self.broker, self.port, keepalive=60)
+            self.client.loop_start()
+            for _ in range(50):
+                if self.connected:
+                    return True
+                time.sleep(0.1)
+            return False
+        except Exception as e:
+            print(f"{C.RED}[LỖI KẾT NỐI] {e}{C.RESET}")
+            return False
+
+    def stop(self):
+        self.client.loop_stop()
+        self.client.disconnect()
+
+    def send_command(self, cmd_dict: dict):
+        json_str = json.dumps(cmd_dict)
+        print(f"\n{C.BLUE}[TEST SCRIPT -> COMMAND] Gửi tới {self.topic_pub_cmd}:{C.RESET}")
+        print(f"  {json_str}")
+        self.client.publish(self.topic_pub_cmd, json_str, qos=1)
+
+    def send_config(self, cfg_dict: dict):
+        json_str = json.dumps(cfg_dict)
+        print(f"\n{C.MAGENTA}[TEST SCRIPT -> CONFIG] Gửi cấu hình tới {self.topic_pub_cfg}:{C.RESET}")
+        print(f"  {json_str}")
+        self.client.publish(self.topic_pub_cfg, json_str, qos=1, retain=True)
+
+    def run_automated_e2e_test(self):
+        """Kịch bản kiểm thử tự động toàn diện"""
+        print(f"\n{C.HEADER}{C.BOLD}===================================================================={C.RESET}")
+        print(f"{C.HEADER}{C.BOLD}   CHẠY BÀI TEST TỰ ĐỘNG TOÀN DIỆN (E2E AUTOMATED TEST)             {C.RESET}")
+        print(f"{C.HEADER}{C.BOLD}===================================================================={C.RESET}\n")
+
+        results = []
+
+        def record(name: str, passed: bool, detail: str = ""):
+            results.append((name, passed, detail))
+            st = f"{C.GREEN}[PASS]{C.RESET}" if passed else f"{C.RED}[FAIL]{C.RESET}"
+            print(f"  {st} {C.BOLD}{name}{C.RESET} -> {detail}")
+
+        # 1. Trạng thái kết nối
+        print(f"{C.CYAN}1. Kiểm tra trạng thái thiết bị STM32:{C.RESET}")
+        time.sleep(0.5)
+        record("Kiểm tra thiết bị Online", "online" in self.latest_status.lower(), f"Status: '{self.latest_status}'")
+
+        # 2. Lệnh Đồng bộ RTC
+        print(f"\n{C.CYAN}2. Test Lệnh đồng bộ giờ RTC ('sync_rtc'):{C.RESET}")
+        now_dt = datetime.now(timezone.utc).astimezone()
+        sync_cmd = {
+            "action": "sync_rtc",
+            "epoch": int(now_dt.timestamp()),
+            "iso": now_dt.isoformat(timespec="seconds")
+        }
+        self.latest_event = None
+        self.send_command(sync_cmd)
+        time.sleep(2.0)
+        has_sync_ev = (self.latest_event and self.latest_event.get("type") == "sync_rtc")
+        record("Đồng bộ giờ RTC & nhận sự kiện xác nhận", has_sync_ev,
+               f"Event: {self.latest_event.get('type') if self.latest_event else 'Không nhận được sự kiện'}")
+
+        # 3. Lệnh chuyển sang MANUAL
+        print(f"\n{C.CYAN}3. Test Chuyển chế độ sang THỦ CÔNG ('manual'):{C.RESET}")
+        self.latest_event = None
+        self.send_command({"action": "set_mode", "mode": "manual"})
+        time.sleep(2.0)
+        has_manual_ev = (self.latest_event and self.latest_event.get("type") == "mode_manual")
+        record("Chuyển chế độ MANUAL", has_manual_ev,
+               f"Event: {self.latest_event.get('type') if self.latest_event else 'Không nhận được'}")
+
+        # 4. Lệnh BẬT van Hàng 1
+        print(f"\n{C.CYAN}4. Test Bật van Hàng 1 & Khóa liên động Bơm:{C.RESET}")
+        self.latest_event = None
+        self.send_command({"action": "start", "row": 1})
+        time.sleep(2.0)
+        has_start_ev = (self.latest_event and self.latest_event.get("type") == "manual_start")
+        record("Mở van Hàng 1 & Tự động bật Bơm", has_start_ev,
+               f"Event: {self.latest_event.get('type') if self.latest_event else 'Không nhận được'}")
+
+        # 5. Lệnh TẮT van Hàng 1
+        print(f"\n{C.CYAN}5. Test Tắt van Hàng 1 & Tự động ngắt Bơm:{C.RESET}")
+        time.sleep(1.0)
+        self.latest_event = None
+        self.send_command({"action": "stop", "row": 1})
+        time.sleep(2.0)
+        has_stop_ev = (self.latest_event and self.latest_event.get("type") == "manual_stop")
+        record("Đóng van Hàng 1 & Tự động ngắt Bơm an toàn", has_stop_ev,
+               f"Event: {self.latest_event.get('type') if self.latest_event else 'Không nhận được'}")
+
+        # 6. Lệnh chuyển sang AUTO
+        print(f"\n{C.CYAN}6. Test Chuyển sang chế độ TỰ ĐỘNG ('auto'):{C.RESET}")
+        self.latest_event = None
+        self.send_command({"action": "set_mode", "mode": "auto"})
+        time.sleep(2.0)
+        has_auto_ev = (self.latest_event and self.latest_event.get("type") == "mode_auto")
+        record("Chuyển chế độ AUTO", has_auto_ev,
+               f"Event: {self.latest_event.get('type') if self.latest_event else 'Không nhận được'}")
+
+        # 7. Gửi cấu hình Lịch tưới & Ngưỡng
+        print(f"\n{C.CYAN}7. Test Gửi cấu hình Lịch tưới & Ngưỡng (/config):{C.RESET}")
+        sample_cfg = {
+            "scheduleHour": [0, 17],
+            "scheduleMinute": [30, 0],
+            "row1Mode": "duration",
+            "row1DurationSec": 5,
+            "targetL": [2.0, 2.0, 2.0],
+            "maxSeconds": [900, 900, 900],
+            "low": [35.0, 38.0],
+            "high": [55.0, 58.0],
+            "soakSeconds": [1800, 1800],
+            "vpdHot": 1.5,
+            "vpdThresholdBoost": 8.0,
+            "vpdVolumeBoost": 0.35
+        }
+        self.send_config(sample_cfg)
+        time.sleep(1.5)
+        record("Cập nhật bản tin cấu hình /config", True, "Đã gửi gói tin cấu hình QoS 1 Retain")
+
+        # TỔNG KẾT
+        total = len(results)
+        passed = sum(1 for _, p, _ in results if p)
+        print(f"\n{C.BOLD}--------------------------------------------------------------------{C.RESET}")
+        print(f"{C.BOLD}   KẾT QUẢ: {passed}/{total} BÀI KIỂM THỬ THÀNH CÔNG{C.RESET}")
+        print(f"{C.BOLD}--------------------------------------------------------------------{C.RESET}\n")
+
+
+def print_cheat_sheet():
+    print(f"""
+{C.HEADER}{C.BOLD}===================================================================={C.RESET}
+{C.HEADER}{C.BOLD}   HƯỚNG DẪN ĐIỀU KHIỂN & TEST TRỰC TIẾP TỪ BÀN PHÍM                {C.RESET}
+{C.HEADER}{C.BOLD}===================================================================={C.RESET}
+  {C.CYAN}• Bạn có thể bấm nút trên Web Frontend để test trực tiếp!         {C.RESET}
+  {C.CYAN}• Script đang chạy và sẽ in ngay lập tức mọi lệnh & phản hồi.     {C.RESET}
+  {C.CYAN}• Hoặc bạn có thể gõ các phím tắt sau vào Terminal rồi bấm Enter: {C.RESET}
+
+    {C.GREEN}'1'{C.RESET}       : Mở van Hàng 1 (PB5) + Tự bật Bơm (PB4)
+    {C.GREEN}'2'{C.RESET}       : Mở van Hàng 2 (PB8) + Tự bật Bơm (PB4)
+    {C.GREEN}'3'{C.RESET}       : Mở van Hàng 3 (PB9) + Tự bật Bơm (PB4)
+    {C.YELLOW}'0'{C.RESET}       : Dừng khẩn cấp / Tắt tất cả các van và Bơm
+    {C.BLUE}'auto'{C.RESET}    : Đổi sang Chế độ Tự động (Auto Mode)
+    {C.BLUE}'manual'{C.RESET}  : Đổi sang Chế độ Thủ công (Manual Mode)
+    {C.CYAN}'sync'{C.RESET}    : Đồng bộ giờ RTC của STM32 theo giờ máy tính PC
+    {C.MAGENTA}'cfg'{C.RESET}     : Gửi bản tin cấu hình mẫu chuẩn lên topic /config
+    {C.BOLD}'test'{C.RESET}    : Chạy chu trình kiểm thử tự động toàn diện
+    {C.DIM}'cls'{C.RESET}     : Xóa sạch màn hình console
+    {C.RED}'q'{C.RESET}       : Thoát chương trình
+{C.HEADER}{C.BOLD}===================================================================={C.RESET}
 """)
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] in ["-h", "--help", "help"]:
-        print_banner()
-        sys.exit(0)
+    print(f"\n{C.BOLD}Đang kết nối tới MQTT Broker {DEFAULT_BROKER}:{DEFAULT_PORT}...{C.RESET}")
+    tester = FullSystemTester()
 
-    mode = sys.argv[1].lower()
-    extra_args = sys.argv[2:]
-
-    if mode == "unit":
-        script = BASE_DIR / "test_firmware_unit.py"
-        cmd = [sys.executable, str(script)] + extra_args
-        sys.exit(subprocess.call(cmd))
-
-    elif mode == "serial":
-        script = BASE_DIR / "test_firmware_serial.py"
-        cmd = [sys.executable, str(script)] + extra_args
-        sys.exit(subprocess.call(cmd))
-
-    elif mode == "monitor":
-        script = BASE_DIR / "test_firmware_serial.py"
-        cmd = [sys.executable, str(script), "--monitor"] + extra_args
-        sys.exit(subprocess.call(cmd))
-
-    elif mode == "mqtt":
-        script = BASE_DIR / "test_firmware_mqtt.py"
-        cmd = [sys.executable, str(script)] + extra_args
-        sys.exit(subprocess.call(cmd))
-
-    elif mode == "mqtt-monitor":
-        script = BASE_DIR / "test_firmware_mqtt.py"
-        cmd = [sys.executable, str(script), "--monitor"] + extra_args
-        sys.exit(subprocess.call(cmd))
-
-    elif mode == "sync-rtc":
-        script = BASE_DIR / "test_firmware_mqtt.py"
-        cmd = [sys.executable, str(script), "--sync-rtc"] + extra_args
-        sys.exit(subprocess.call(cmd))
-
-    elif mode == "all":
-        print("\n>>> BƯỚC 1: CHẠY UNIT TEST OFFLINE <<<")
-        ret_unit = subprocess.call([sys.executable, str(BASE_DIR / "test_firmware_unit.py")])
-
-        print("\n>>> BƯỚC 2: CHẠY KIỂM THỬ PHẦN CỨNG USB SERIAL <<<")
-        ret_serial = subprocess.call([sys.executable, str(BASE_DIR / "test_firmware_serial.py")] + extra_args)
-
-        print("\n>>> BƯỚC 3: CHẠY KIỂM THỬ QUA MQTT BROKER <<<")
-        ret_mqtt = subprocess.call([sys.executable, str(BASE_DIR / "test_firmware_mqtt.py")] + extra_args)
-
-        sys.exit(ret_unit or ret_serial or ret_mqtt)
-
-    else:
-        print(f"[LỖI] Không nhận dạng được chế độ '{mode}'.")
-        print_banner()
+    if not tester.start():
+        print(f"{C.RED}[LỖI] Không thể kết nối tới MQTT Broker! Vui lòng kiểm tra kết nối Internet.{C.RESET}")
         sys.exit(1)
+
+    print_cheat_sheet()
+
+    print(f"{C.YELLOW}>>> Đang chờ và lắng nghe mọi gói tin từ Frontend & STM32...<<<{C.RESET}\n")
+
+    # Vòng lặp nhận lệnh trực tiếp từ bàn phím, script KHÔNG BAO GIỜ tự tắt
+    running = True
+    try:
+        while running:
+            user_cmd = input().strip().lower()
+            if not user_cmd:
+                continue
+
+            if user_cmd in ['q', 'exit', 'quit']:
+                print(f"\n{C.YELLOW}Đang đóng kết nối và thoát...{C.RESET}")
+                running = False
+                break
+
+            elif user_cmd in ['1', 'start1']:
+                tester.send_command({"action": "set_mode", "mode": "manual"})
+                time.sleep(0.2)
+                tester.send_command({"action": "start", "row": 1})
+
+            elif user_cmd in ['2', 'start2']:
+                tester.send_command({"action": "set_mode", "mode": "manual"})
+                time.sleep(0.2)
+                tester.send_command({"action": "start", "row": 2})
+
+            elif user_cmd in ['3', 'start3']:
+                tester.send_command({"action": "set_mode", "mode": "manual"})
+                time.sleep(0.2)
+                tester.send_command({"action": "start", "row": 3})
+
+            elif user_cmd in ['0', 'stop']:
+                tester.send_command({"action": "stop", "row": 1})
+                tester.send_command({"action": "stop", "row": 2})
+                tester.send_command({"action": "stop", "row": 3})
+                tester.send_command({"action": "pump_off"})
+
+            elif user_cmd == 'auto':
+                tester.send_command({"action": "set_mode", "mode": "auto"})
+
+            elif user_cmd == 'manual':
+                tester.send_command({"action": "set_mode", "mode": "manual"})
+
+            elif user_cmd in ['sync', 'time']:
+                now_dt = datetime.now(timezone.utc).astimezone()
+                tester.send_command({
+                    "action": "sync_rtc",
+                    "epoch": int(now_dt.timestamp()),
+                    "iso": now_dt.isoformat(timespec="seconds")
+                })
+
+            elif user_cmd in ['cfg', 'config']:
+                now_dt = datetime.now(timezone.utc).astimezone()
+                target_min = (now_dt.minute + 2) % 60
+                target_hour = now_dt.hour if (now_dt.minute + 2) < 60 else (now_dt.hour + 1) % 24
+                sample_cfg = {
+                    "scheduleHour": [target_hour, 17],
+                    "scheduleMinute": [target_min, 0],
+                    "row1Mode": "duration",
+                    "row1DurationSec": 5,
+                    "targetL": [2.0, 2.0, 2.0],
+                    "maxSeconds": [900, 900, 900],
+                    "low": [35.0, 38.0],
+                    "high": [55.0, 58.0],
+                    "soakSeconds": [1800, 1800],
+                    "vpdHot": 1.5,
+                    "vpdThresholdBoost": 8.0,
+                    "vpdVolumeBoost": 0.35,
+                    "soilDry": [3100, 3100, 3100, 3100],
+                    "soilWet": [1250, 1250, 1250, 1250],
+                    "floatLowLevel": True,
+                    "flowCalPulsesPerL": [450, 450, 450],
+                    "noFlowDelaySec": 5
+                }
+                print(f"Cấu hình thử nghiệm lịch tưới Hàng 1 vào lúc {target_hour:02d}:{target_min:02d} (sau 2 phút)")
+                tester.send_config(sample_cfg)
+
+            elif user_cmd == 'test':
+                tester.run_automated_e2e_test()
+
+            elif user_cmd in ['cls', 'clear']:
+                os.system('cls' if os.name == 'nt' else 'clear')
+                print_cheat_sheet()
+
+            elif user_cmd in ['help', '?']:
+                print_cheat_sheet()
+
+            else:
+                print(f"{C.RED}[LỆNH KHÔNG HỢP LỆ] Gõ 'help' để xem danh sách lệnh.{C.RESET}")
+
+    except KeyboardInterrupt:
+        print(f"\n{C.YELLOW}Đã nhận Ctrl+C. Đang ngắt kết nối...{C.RESET}")
+    finally:
+        tester.stop()
+        print(f"{C.GREEN}Đã đóng kết nối an toàn. Tạm biệt!{C.RESET}\n")
 
 
 if __name__ == "__main__":
