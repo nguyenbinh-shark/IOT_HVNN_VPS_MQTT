@@ -224,3 +224,51 @@ Khi thiết bị nhận lệnh `{"action": "set_mode", "mode": "auto"}` hoặc k
 4. **Khóa liên động Bơm & Xuất Bản Tin Sự Kiện (`/events`):**
    * Khi có bất kỳ van nào mở trong chế độ Auto $\rightarrow$ Bơm tự động bật đồng thời gửi sự kiện `auto_start`.
    * Khi tất cả các van đã hoàn thành chu kỳ tưới $\rightarrow$ Bơm tự động ngắt an toàn và gửi sự kiện `pump_off` lên topic `/events`.
+
+---
+
+## 9. Bộ Công Cụ Kiểm Thử Tự Động (Python Test Suite)
+
+Trong thư mục `firmware_stm32/` tích hợp sẵn bộ kiểm thử tự động toàn diện bằng Python:
+
+### 9.1 Lệnh chạy nhanh qua bộ điều phối (`test_firmware.py`)
+Mở terminal tại thư mục `firmware_stm32/`:
+```powershell
+# 1. Kiểm thử logic offline (không cần cắm mạch, chạy cực nhanh)
+python test_firmware.py unit
+
+# 2. Kiểm thử phần cứng qua cổng USB CDC Virtual COM (tự động nhận diện cổng)
+python test_firmware.py serial
+python test_firmware.py serial --port COM3
+
+# 3. Mở Serial Monitor tương tác gõ lệnh trực tiếp
+python test_firmware.py monitor
+
+# 4. Kiểm thử End-to-End qua mạng 4G LTE & MQTT Broker EMQX
+python test_firmware.py mqtt
+
+# 5. Mở màn hình giám sát Telemetry & Events thời gian thực từ Cloud
+python test_firmware.py mqtt-monitor
+
+# 6. Đồng bộ tức thời giờ máy tính PC sang RTC STM32 qua MQTT
+python test_firmware.py sync-rtc
+```
+
+### 9.2 Chi tiết các file kiểm thử
+1. **`test_firmware_unit.py` (Unit Test Offline):**
+   * Xác thực công thức toán học $VPD$ chuẩn xác theo bảng nhiệt ẩm.
+   * Kiểm tra chuyển đổi ADC thô sang % độ ẩm đất theo các ngưỡng hiệu chuẩn `soilDry`/`soilWet`.
+   * Kiểm tra thuật toán lọc 16 mẫu Trimmed Mean và bộ lọc thông thấp EMA.
+   * Kiểm tra logic khóa liên động an toàn thủy lực Bơm - Van.
+   * Kiểm tra logic tưới tự động (Hàng 1 theo RTC Latch, Hàng 2 theo ngưỡng ẩm, Hàng 3 theo bù VPD).
+   * Kiểm tra cấu trúc JSON schema cho `/data` và `/events`.
+2. **`test_firmware_serial.py` (Hardware In-the-Loop Test via USB CDC):**
+   * Tự động quét cổng COM có VID:PID của STM32 (`0483:5740`).
+   * Kiểm tra và đo đạc phản hồi lệnh `help`, `status`, `time`, `debug`, `normal`.
+   * Kiểm tra luồng dữ liệu 4 cảm biến đất, AHT30 và RTC.
+   * Hỗ trợ cờ `--test-dfu` để tự động kích hoạt bootloader nạp ROM.
+3. **`test_firmware_mqtt.py` (End-to-End Cloud MQTT Test):**
+   * Kết nối tới Broker EMQX (Port 8883 MQTTS TLS 1.2).
+   * Kiểm tra gói tin `/status` (`online`/`offline`).
+   * Phân tích và xác thực gói `/data` (đầy đủ các trường `seq`, `rtc_time`, `sensors`, `actuators`).
+   * Gửi lệnh `sync_rtc`, `set_mode`, `start`/`stop` van và xác thực phản hồi sự kiện `/events`.
