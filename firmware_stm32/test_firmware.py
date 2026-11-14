@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 test_firmware.py - Bộ công cụ kiểm thử toàn diện Giao tiếp 2 chiều Frontend <-> Backend <-> STM32.
 
@@ -112,6 +110,18 @@ class FullSystemTester:
         self.latest_event: Optional[Dict[str, Any]] = None
         self.event_history: List[Dict[str, Any]] = []
 
+        # Chế độ phát giả lập liên tục (để test Frontend Web HMI khi chưa cắm mạch thật)
+        self.simulating = False
+        self.sim_thread: Optional[threading.Thread] = None
+        self.sim_seq = 1
+        self.sim_pump = False
+        self.sim_mode = "manual"
+        self.sim_rows = [
+            {"id": 1, "valve": False, "daily_l": 1.25, "flow_lpm": 0.0, "mode": "idle"},
+            {"id": 2, "valve": False, "daily_l": 0.90, "flow_lpm": 0.0, "mode": "idle"},
+            {"id": 3, "valve": False, "daily_l": 1.10, "flow_lpm": 0.0, "mode": "idle"},
+        ]
+
         self.client.on_connect = self.on_connect
         self.client.on_disconnect = self.on_disconnect
         self.client.on_message = self.on_message
@@ -164,6 +174,8 @@ class FullSystemTester:
                 if "epoch" in cmd_obj:
                     print(f"  {C.CYAN}• Epoch  : {cmd_obj.get('epoch')} ({cmd_obj.get('iso')}){C.RESET}")
                 print(f"  {C.DIM}• Raw    : {payload_str}{C.RESET}")
+                if self.simulating:
+                    self._handle_sim_command(cmd_obj)
             except Exception:
                 print(f"  {C.CYAN}• Raw    : {payload_str}{C.RESET}")
 
@@ -277,6 +289,125 @@ class FullSystemTester:
         print(f"  {json_str}")
         self.client.publish(self.topic_pub_cfg, json_str, qos=1, retain=True)
 
+    def toggle_simulation(self):
+        """Bật / Tắt chế độ giả lập STM32 phát dữ liệu liên tục lên Broker để Frontend Web HMI nhận realtime"""
+        if self.simulating:
+            self.simulating = False
+            self.client.publish(f"iot/devices/{self.target_dev_id}/status", "offline", qos=1, retain=True)
+            print(f"\n{C.YELLOW}[SIMULATOR] Đã TẮT chế độ phát giả lập.{C.RESET}")
+        else:
+            self.simulating = True
+            self.client.publish(f"iot/devices/{self.target_dev_id}/status", "online", qos=1, retain=True)
+            print(f"\n{C.GREEN}{C.BOLD}[SIMULATOR] Đã BẬT chế độ STM32 phát Telemetry liên tục mỗi 3 giây!{C.RESET}")
+            print(f"  {C.CYAN}• Thiết bị '{self.target_dev_id}' đã chuyển sang ONLINE.{C.RESET}")
+            print(f"  {C.CYAN}• Dữ liệu cảm biến & trạng thái van/bơm sẽ gửi liên tục lên Broker.{C.RESET}")
+            print(f"  {C.CYAN}• Frontend Web HMI sẽ cập nhật đồ thị và thông số theo thời gian thực.{C.RESET}")
+            self.sim_thread = threading.Thread(target=self._sim_loop, daemon=True)
+            self.sim_thread.start()
+
+    def _handle_sim_command(self, cmd_obj: dict):
+        """Xử lý lệnh từ Web HMI gửi xuống khi đang ở chế độ giả lập"""
+        act = str(cmd_obj.get("action", "")).lower()
+        row = cmd_obj.get("row")
+
+        now_iso = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+        if act == "start" and row in (1, 2, 3):
+            self.sim_rows[row - 1]["valve"] = True
+            self.sim_pump = True
+            ev = {
+                "device_id": self.target_dev_id,
+                "recorded_at": now_iso,
+                "row": row,
+                "type": "manual_start",
+                "liters": None,
+                "detail": {"reason": f"Web HMI kích hoạt mở van Hàng {row}"}
+            }
+            self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+
+        elif act == "stop" and row in (1, 2, 3):
+            self.sim_rows[row - 1]["valve"] = False
+            if not any(r["valve"] for r in self.sim_rows):
+                self.sim_pump = False
+            ev = {
+                "device_id": self.target_dev_id,
+                "recorded_at": now_iso,
+                "row": row,
+                "type": "manual_stop",
+                "liters": self.sim_rows[row - 1]["daily_l"],
+                "detail": {"reason": f"Web HMI dừng van Hàng {row}"}
+            }
+            self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+
+        elif act == "set_mode":
+            self.sim_mode = str(cmd_obj.get("mode", "manual")).lower()
+            ev_type = "mode_auto" if self.sim_mode == "auto" else "mode_manual"
+            ev = {
+                "device_id": self.target_dev_id,
+                "recorded_at": now_iso,
+                "row": 0,
+                "type": ev_type,
+                "liters": None
+            }
+            self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+
+        elif act == "sync_rtc":
+            ev = {
+                "device_id": self.target_dev_id,
+                "recorded_at": now_iso,
+                "row": 0,
+                "type": "sync_rtc",
+                "liters": None,
+                "detail": {"reason": "Đồng bộ giờ RTC từ Cloud thành công"}
+            }
+            self.client.publish(f"iot/devices/{self.target_dev_id}/events", json.dumps(ev), qos=1)
+
+    def _sim_loop(self):
+        import math, random
+        while self.simulating:
+            now_dt = datetime.now(timezone.utc).astimezone()
+            now_iso = now_dt.isoformat(timespec="seconds")
+            rtc_time = now_dt.strftime("%H:%M:%S")
+
+            t = round(29.0 + random.uniform(-0.4, 0.4), 1)
+            h = round(70.0 + random.uniform(-1.0, 1.0), 1)
+            es = 0.6108 * math.exp((17.27 * t) / (t + 237.3))
+            ea = es * (h / 100.0)
+            vpd = round(max(0.0, es - ea), 2)
+
+            s0 = round(42.5 + random.uniform(-0.2, 0.2), 1)
+            s1 = round(44.0 + random.uniform(-0.2, 0.2), 1)
+            s2 = round(46.0 + random.uniform(-0.2, 0.2), 1)
+            s3 = round(48.0 + random.uniform(-0.2, 0.2), 1)
+
+            for r in self.sim_rows:
+                if r["valve"] and self.sim_pump:
+                    r["daily_l"] = round(r["daily_l"] + 0.09, 2)
+                    r["flow_lpm"] = 1.8
+                else:
+                    r["flow_lpm"] = 0.0
+
+            telemetry = {
+                "device_id": self.target_dev_id,
+                "seq": self.sim_seq,
+                "recorded_at": now_iso,
+                "soil_pct": [s0, s1, s2, s3],
+                "temp_c": t,
+                "rh_pct": h,
+                "vpd_kpa": vpd,
+                "tank_ok": True,
+                "pump_on": self.sim_pump,
+                "control_mode": self.sim_mode,
+                "rssi_dbm": -67,
+                "rtc_time": rtc_time,
+                "rows": self.sim_rows
+            }
+            self.sim_seq += 1
+
+            topic_data = f"iot/devices/{self.target_dev_id}/data"
+            self.client.publish(topic_data, json.dumps(telemetry), qos=1)
+
+            time.sleep(3.0)
+
     def run_automated_e2e_test(self):
         """Kịch bản kiểm thử tự động toàn diện"""
         print(f"\n{C.HEADER}{C.BOLD}===================================================================={C.RESET}")
@@ -388,6 +519,7 @@ def print_cheat_sheet():
     {C.GREEN}'2'{C.RESET}       : Mở van Hàng 2 (PB8) + Tự bật Bơm (PB4)
     {C.GREEN}'3'{C.RESET}       : Mở van Hàng 3 (PB9) + Tự bật Bơm (PB4)
     {C.YELLOW}'0'{C.RESET}       : Dừng khẩn cấp / Tắt tất cả các van và Bơm
+    {C.CYAN}'sim'{C.RESET}     : BẬT/TẮT GIẢ LẬP phát Telemetry liên tục (3s/lần) lên Web HMI
     {C.BLUE}'auto'{C.RESET}    : Đổi sang Chế độ Tự động (Auto Mode)
     {C.BLUE}'manual'{C.RESET}  : Đổi sang Chế độ Thủ công (Manual Mode)
     {C.CYAN}'sync'{C.RESET}    : Đồng bộ giờ RTC của STM32 theo giờ máy tính PC
@@ -444,6 +576,9 @@ def main():
                 tester.send_command({"action": "stop", "row": 2})
                 tester.send_command({"action": "stop", "row": 3})
                 tester.send_command({"action": "pump_off"})
+
+            elif user_cmd == 'sim':
+                tester.toggle_simulation()
 
             elif user_cmd == 'auto':
                 tester.send_command({"action": "set_mode", "mode": "auto"})
