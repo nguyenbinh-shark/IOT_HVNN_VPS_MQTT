@@ -103,7 +103,7 @@ Tránh xung nhiễu điện áp cao tần khi modem 4G phát công suất RF (đ
 
 ## 4. Khối Đồng Hồ Thời Gian Thực Phần Cứng (Hardware RTC + LSE 32.768kHz)
 
-Firmware tích hợp toàn diện ngoại vi RTC phần cứng độc lập sử dụng thạch anh ngoài LSE 32.768kHz (PC14/PC15) và bộ lịch (Calendar):
+Firmware tích hợp toàn diện ngoại vi RTC phần cứng độc lập sử dụng thạch anh ngoài LSE 32.768kHz (PC14/PC15) và bộ lịch (Calendar), kèm **cơ chế tự động đồng bộ giờ qua mạng 4G/NTP hoàn toàn tự động**:
 
 1. **Bảo toàn thời gian khi Reset / Khởi động lại (Zero-Time Loss on Reboot):**
    * Sử dụng cờ khởi tạo `RTC_BKP_DR1 = 0x32F2`. Khi MCU khởi động lại (bấm nút reset, software reset, hoặc mất nguồn tạm thời khi có pin backup), hàm `MX_RTC_Init()` kiểm tra cờ này và lập tức bỏ qua bước set giờ mặc định, giúp RTC tiếp tục chạy liên tục không bị reset về 00:00:00.
@@ -111,34 +111,45 @@ Firmware tích hợp toàn diện ngoại vi RTC phần cứng độc lập sử
      - `RTC_BKP_DR0` (`RTC->BKP0R`): Dành riêng cho cờ kích hoạt DFU Bootloader (`0xDEADBEEF`).
      - `RTC_BKP_DR1` (`RTC->BKP1R`): Cờ xác nhận RTC đã khởi tạo (`0x32F2`).
      - `RTC_BKP_DR2` (`RTC->BKP2R`): Cờ xác nhận đã đồng bộ giờ chuẩn từ Cloud (`0x594E`).
-2. **Đồng bộ thời gian tức thời từ Backend qua MQTT (`sync_rtc`):**
-   * Backend và Web HMI điều khiển đồng bộ giờ chuẩn qua topic lệnh điều khiển duy nhất:
+2. **Cơ chế Tự động đồng bộ giờ qua Mạng 4G LTE & NTP Quốc tế (Autonomous Time Sync):**
+   * **Đồng bộ qua Trạm BTS Di động (NITZ):** Ngay khi modem EC600N khởi động, lệnh `AT+CTZU=3` được kích hoạt để tự động nhận thông tin múi giờ và thời gian Việt Nam (UTC+7) từ trạm phát sóng nhà mạng (Viettel, Vinaphone, Mobifone).
+   * **Đồng bộ qua Máy chủ Thời gian Nguyên tử (NTP):** Khi kích hoạt kết nối Internet 4G (PDP Active), firmware tự động gửi lệnh `AT+QNTP=1,"pool.ntp.org",123,1` để đồng bộ thời gian chính xác tới từng phần nghìn giây.
+   * **Tự động cập nhật RTC & Bù sai số trôi (Drift Compensation) định kỳ 1 giờ:**
+     - Khi vừa kết nối 4G thành công: STM32 tự động đọc giờ mạng từ EC600N nạp vào RTC phần cứng.
+     - Định kỳ mỗi **1 giờ (3600 giây)**: STM32 tự động truy vấn lại giờ mạng để ghi đè vào RTC, triệt tiêu hoàn toàn sai số trôi tự nhiên của thạch anh 32.768kHz (vốn có độ lệch 2–5 giây/ngày).
+     - **Bộ lọc bảo vệ an toàn:** Chỉ nạp giờ khi `year >= 2024`, ngăn chặn tuyệt đối việc ghi đè giờ rác (1980/2000) vào RTC khi modem chưa bắt sóng.
+3. **Đồng bộ chủ động từ Backend qua MQTT (`sync_rtc`):**
+   * Backend và Web HMI có thể gửi lệnh đồng bộ giờ bất kỳ lúc nào qua:
      - **Topic:** `iot/devices/stm32_hvnn_test_01/command`
      - **Payload:** `{"action": "sync_rtc", "epoch": 1794531600, "iso": "2026-11-14T00:06:00+07:00"}`
-   * Khi nhận lệnh:
-     - Hàm chuyển đổi nhanh theo thuật toán Howard Hinnant giải mã lịch/thời gian với độ phức tạp $O(1)$ và hỗ trợ năm nhuận chính xác.
-     - Thanh ghi phần cứng RTC được nạp giá trị tức thời từ `epoch` hoặc `iso`.
-     - STM32 ngay lập tức tiếp tục đếm giờ tiến về phía trước từ mốc vừa đồng bộ.
-     - Gửi bản tin sự kiện xác nhận `{"type": "sync_rtc", ...}` lên topic `/events` và cập nhật trường `rtc_time` trong gói `/data`.
-3. **Đồng bộ dự phòng qua sóng di động (Cellular NITZ Fallback):**
-   * Khi 4G EC600N kết nối mạng thành công, nếu RTC chưa từng được đồng bộ (`!rtc_is_synced()`), firmware tự động đọc giờ trạm BTS qua lệnh `AT+CCLK?` để nạp vào RTC.
+   * Khi nhận lệnh, hàm chuyển đổi nhanh Howard Hinnant $O(1)$ nạp giá trị vào RTC và phát sự kiện `{"type": "sync_rtc", ...}` xác nhận lên `/events`.
 
 ---
 
-## 5. Cơ chế Điều khiển Thủy lực & Khóa liên động An toàn (Safety Interlocks)
+## 5. Cơ chế Điều khiển Thủy lực, Khóa liên động An toàn & Mô hình Lưu lượng nước
 
-Để bảo vệ đường ống không bị nổ và máy bơm không bị cháy do chạy quá áp hoặc chạy khô, firmware tích hợp bộ luật khóa liên động cấp phần cứng:
+Để bảo vệ đường ống không bị nổ và máy bơm không bị cháy do chạy quá áp hoặc chạy khô, firmware tích hợp bộ luật khóa liên động cấp phần cứng và mô hình đo lưu lượng:
 
 1. **Luật an toàn Bơm (PB4):**
    * Động cơ bơm **CHỈ ĐƯỢC PHÉP CHẠY** khi thỏa mãn đồng thời 2 điều kiện:
      1. Bồn nước còn nước (`tank_ok = true`).
      2. Có **ít nhất 1 van** và **tối đa 3 van** đang mở (`1 <= open_valves <= 3`).
    * Nếu tất cả các van đều đóng mà có lệnh bật bơm $\rightarrow$ Firmware từ chối kích hoạt bơm và gửi cảnh báo `INTERLOCK_TRIPPED`.
-2. **Trình tự đóng ngắt thủy lực (Hydraulic Sequencing):**
+2. **Quy chuẩn điều khiển Thủ công (Manual) vs Tự động (Auto):**
+   * **Chế độ Thủ công (Manual Mode):** Khi Web gửi lệnh `start` mở van, van sẽ mở ra nhưng **Bơm KHÔNG tự bật**. Người dùng phải gửi riêng lệnh `pump_on` (hoặc phím `p`) để kích hoạt bơm sau khi van đã sẵn sàng.
+   * **Chế độ Tự động (Auto Mode):** Khi đến giờ lịch hẹn hoặc độ ẩm đất thấp, STM32 **tự động mở van VÀ kích hoạt bật Bơm đồng thời**; khi chu trình hoàn tất hoặc tất cả van đóng, **Bơm tự động ngắt ngay lập tức** (Interlock).
+3. **Mô hình tính toán Lưu lượng nước (Flow Rate & Daily Volume):**
+   * **Hiện trạng phần cứng:** STM32 hiện tại chưa gắn cảm biến đo lưu lượng phần cứng có chân ngắt đếm xung (Pulse counter).
+   * **Ước lượng Thủy lực phần mềm (Software Integration):**
+     - Khi Bơm BẬT và Van MỞ: Firmware tự động gán lưu lượng định danh béc nhỏ giọt là **`1.8 L/phút`** và tích phân thể tích theo thời gian thực:
+       $$\text{daily\_l} += \frac{1.8}{60} \times \Delta t \text{ (giây)}$$
+     - Khi Bơm TẮT hoặc Van ĐÓNG: Lưu lượng trả về **`0.0 L/min`**.
+   * **Khả năng mở rộng:** Cấu trúc `/config` đã dự trù sẵn mảng `flowCalPulsesPerL` (450 xung/Lít) và `noFlowDelaySec` (5 giây trễ phát hiện mất dòng chảy báo lỗi `ERROR_NO_FLOW`), sẵn sàng đấu nối cảm biến Hall đo lưu lượng thực tế (YF-S201) khi cần.
+4. **Trình tự đóng ngắt thủy lực (Hydraulic Sequencing):**
    * **Khi bật:** Mở các van được yêu cầu trước $\rightarrow$ Trễ ổn định $\rightarrow$ Kích hoạt bật bơm.
    * **Khi tắt:** Tắt bơm trước $\rightarrow$ Đợi áp suất đường ống xả $\rightarrow$ Đóng các van.
-3. **Cơ chế dừng khẩn cấp (Emergency Stop):**
-   * Hàm `irrigation_emergency_stop()` ngay lập tức ngắt toàn bộ relay bơm và van về mức LOW khi phát hiện cạn bồn hoặc nhận lệnh khẩn cấp từ Web.
+5. **Cơ chế dừng khẩn cấp (Emergency Stop):**
+   * Hàm `irrigation_emergency_stop()` ngay lập tức ngắt toàn bộ relay bơm và van về mức LOW khi phát hiện cạn bồn hoặc nhận lệnh khẩn cấp từ Web (`{"action": "estop"}`).
 
 ---
 
@@ -247,11 +258,25 @@ python test_firmware.py
 
 ### 9.3 Bảng phím tắt điều khiển trực tiếp trên Terminal:
 Trong lúc script đang chạy, bạn có thể gõ các phím sau và nhấn Enter:
-* `1` / `2` / `3`: Bật Van Hàng 1 / 2 / 3 + Kích hoạt Bơm.
-* `0`: Dừng tất cả (Đóng van và tắt bơm).
-* `auto`: Đổi sang chế độ Tưới tự động.
-* `manual`: Đổi sang chế độ Thủ công.
-* `sync`: Đồng bộ lại giờ RTC của STM32 tức thời.
-* `cfg`: Gửi gói cấu hình lịch tưới & ngưỡng ẩm (`/config`).
-* `test`: Chạy lại chuỗi bài test kiểm tra 2 chiều.
-* `q`: Thoát chương trình.
+* `1` / `2` / `3`: Mở van Hàng 1 / 2 / 3 (PB5, PB8, PB9).
+* `p` / `pump`: Bật Bơm PB4 (kèm khóa liên động an toàn: chỉ bật khi có ít nhất 1 van mở).
+* `poff`: Tắt Bơm PB4.
+* `0` / `stop`: Dừng khẩn cấp / Tắt tất cả các van và Bơm.
+* `sim`: **BẬT/TẮT chế độ STM32 giả lập**: Phát dữ liệu liên tục 3s/lần và kích hoạt cỗ máy tưới Auto Physics đầy đủ lên Web HMI.
+* `auto`: Đổi sang chế độ Tưới tự động (Auto Mode).
+* `manual`: Đổi sang chế độ Thủ công (Manual Mode).
+* `sync`: Đồng bộ lại giờ RTC của STM32 tức thời theo giờ PC.
+* `cfg`: Gửi gói cấu hình thử nghiệm lịch tưới Hàng 1 (sau 2 phút) & ngưỡng ẩm (`/config`).
+* `test`: Chạy chu trình kiểm thử tự động toàn diện 2 chiều.
+* `cls`: Xóa sạch màn hình console.
+* `q`: Thoát chương trình an toàn.
+
+### 9.4 Chế độ Giả lập STM32 Toàn Diện (Full Autonomous Simulator Engine):
+Khi chưa có bo mạch vật lý hoặc muốn test nhanh Frontend Web HMI, bạn chỉ cần gõ `sim` (hoặc chạy `python test_firmware.py sim`):
+1. Thiết bị chuyển trạng thái `online` trên topic `/status` (Web HMI lập tức nhận diện thiết bị trực tuyến).
+2. Tự động nhận và lưu mọi cấu hình `/config` từ Web HMI gửi xuống.
+3. Chạy cỗ máy trạng thái tưới tự động (Auto Physics Engine):
+   - So khớp thời gian thực với `scheduleHour`/`scheduleMinute`.
+   - Đúng giờ hẹn: Tự động mở Van 1, bật Bơm đồng thời, phát sự kiện `auto_start` lên `/events`.
+   - Đếm đủ thời lượng `row1DurationSec` (ví dụ 5s): Tự động đóng Van 1, kích hoạt khóa liên động tự động tắt Bơm an toàn, phát sự kiện `target_volume` và `pump_off`.
+4. Đáp ứng tức thời mọi thao tác điều khiển nút bấm trên giao diện Web HMI (`start`, `stop`, `pump_on`, `pump_off`, `set_mode`, `estop`).
