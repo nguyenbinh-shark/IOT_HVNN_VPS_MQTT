@@ -64,11 +64,15 @@ static float s_row1_start_l             = 0.0f;
 static float s_row2_elapsed_sec         = 0.0f;
 static float s_row2_start_l             = 0.0f;
 static float s_row2_soak_sec            = 0.0f;
+static float s_row2_low_confirm_sec     = 0.0f;
+static float s_row2_high_confirm_sec    = 0.0f;
 
 /* Row 3 timer and soak tracking */
 static float s_row3_elapsed_sec         = 0.0f;
 static float s_row3_start_l             = 0.0f;
 static float s_row3_soak_sec            = 0.0f;
+static float s_row3_low_confirm_sec     = 0.0f;
+static float s_row3_high_confirm_sec    = 0.0f;
 
 void irrigation_set_event_callback(irrigation_event_cb_t cb)
 {
@@ -229,9 +233,30 @@ void irrigation_set_control_mode(const char *mode)
     if (mode == NULL) return;
     if (strcmp(mode, "auto") == 0) {
         strncpy(s_system.control_mode, "auto", sizeof(s_system.control_mode) - 1);
+        s_row2_low_confirm_sec  = 0.0f;
+        s_row2_high_confirm_sec = 0.0f;
+        s_row3_low_confirm_sec  = 0.0f;
+        s_row3_high_confirm_sec = 0.0f;
+        /* Close any valves that were left open in manual mode before entering AUTO */
+        bool any_auto_open = false;
+        for (int i = 0; i < IRRIGATION_ROW_COUNT; i++) {
+            if (s_system.rows[i].mode == ROW_MODE_MANUAL) {
+                irrigation_set_row_valve(i + 1, false);
+                s_system.rows[i].mode = ROW_MODE_IDLE;
+            } else if (s_system.rows[i].valve) {
+                any_auto_open = true;
+            }
+        }
+        if (!any_auto_open && s_system.pump) {
+            irrigation_set_pump(false);
+        }
         ec600n_log("[IRRIGATION] Control Mode changed to AUTO\r\n");
     } else if (strcmp(mode, "manual") == 0) {
         strncpy(s_system.control_mode, "manual", sizeof(s_system.control_mode) - 1);
+        s_row2_low_confirm_sec  = 0.0f;
+        s_row2_high_confirm_sec = 0.0f;
+        s_row3_low_confirm_sec  = 0.0f;
+        s_row3_high_confirm_sec = 0.0f;
         /* In manual mode, stop any automatic pump/valves */
         irrigation_set_pump(false);
         for (int i = 0; i < IRRIGATION_ROW_COUNT; i++) {
@@ -458,42 +483,67 @@ void irrigation_step_physics(uint32_t delta_ms, const float soil_pct[4], float t
         }
 
         if (soil_pct != NULL && s_system.rows[1].mode != ROW_MODE_FAULT_LOCKED && s_system.rows[1].mode != ROW_MODE_SOAKING) {
-            float avg_b = (soil_pct[0] + soil_pct[1]) / 2.0f;
-            if (!s_system.rows[1].valve && avg_b < s_config.low[0]) {
-                s_system.rows[1].mode = ROW_MODE_AUTO;
-                s_row2_elapsed_sec = 0.0f;
-                s_row2_start_l = s_system.rows[1].daily_l;
-                irrigation_set_row_valve(2, true);
-                if (!s_system.pump) irrigation_set_pump(true);
+            float avg_b = (soil_pct[0] <= 0.5f && soil_pct[1] >= 20.0f) ? soil_pct[1] :
+                          (soil_pct[1] <= 0.5f && soil_pct[0] >= 20.0f) ? soil_pct[0] :
+                          ((soil_pct[0] + soil_pct[1]) / 2.0f);
+            if (!s_system.rows[1].valve) {
+                if (avg_b < s_config.low[0]) {
+                    s_row2_low_confirm_sec += dt_sec;
+                    if (s_row2_low_confirm_sec >= 2.0f) {
+                        s_row2_low_confirm_sec = 0.0f;
+                        s_row2_high_confirm_sec = 0.0f;
+                        s_system.rows[1].mode = ROW_MODE_AUTO;
+                        s_row2_elapsed_sec = 0.0f;
+                        s_row2_start_l = s_system.rows[1].daily_l;
+                        irrigation_set_row_valve(2, true);
+                        if (!s_system.pump) irrigation_set_pump(true);
 
-                irrigation_event_info_t ev;
-                memset(&ev, 0, sizeof(ev));
-                strncpy(ev.type, "auto_start", sizeof(ev.type) - 1);
-                ev.row = 2;
-                snprintf(ev.reason, sizeof(ev.reason), "AUTO Hang B: am TB %.1f%% < %.1f%%", avg_b, s_config.low[0]);
-                ev.has_reason = true;
-                if (s_event_callback) s_event_callback(&ev);
+                        irrigation_event_info_t ev;
+                        memset(&ev, 0, sizeof(ev));
+                        strncpy(ev.type, "auto_start", sizeof(ev.type) - 1);
+                        ev.row = 2;
+                        snprintf(ev.reason, sizeof(ev.reason), "AUTO Hang B: am TB %.1f%% < %.1f%%", avg_b, s_config.low[0]);
+                        ev.has_reason = true;
+                        if (s_event_callback) s_event_callback(&ev);
+                    }
+                } else {
+                    s_row2_low_confirm_sec = 0.0f;
+                }
             }
         }
 
         if (s_system.rows[1].mode == ROW_MODE_AUTO && s_system.rows[1].valve) {
             s_row2_elapsed_sec += dt_sec;
-            float avg_b = soil_pct ? ((soil_pct[0] + soil_pct[1]) / 2.0f) : 50.0f;
+            float avg_b = 50.0f;
+            if (soil_pct != NULL) {
+                avg_b = (soil_pct[0] <= 0.5f && soil_pct[1] >= 20.0f) ? soil_pct[1] :
+                        (soil_pct[1] <= 0.5f && soil_pct[0] >= 20.0f) ? soil_pct[0] :
+                        ((soil_pct[0] + soil_pct[1]) / 2.0f);
+            }
             bool stop_row2 = false;
             char stop_reason[64] = "Hang B hoan tat";
 
             if (avg_b >= s_config.high[0]) {
-                stop_row2 = true;
-                snprintf(stop_reason, sizeof(stop_reason), "Dat nguong am cao (%.1f%% >= %.1f%%)", avg_b, s_config.high[0]);
-            } else if ((s_system.rows[1].daily_l - s_row2_start_l) >= s_config.targetL[1]) {
+                s_row2_high_confirm_sec += dt_sec;
+                if (s_row2_high_confirm_sec >= 1.5f) {
+                    stop_row2 = true;
+                    snprintf(stop_reason, sizeof(stop_reason), "Dat nguong am cao (%.1f%% >= %.1f%%)", avg_b, s_config.high[0]);
+                }
+            } else {
+                s_row2_high_confirm_sec = 0.0f;
+            }
+
+            if (!stop_row2 && (s_system.rows[1].daily_l - s_row2_start_l) >= s_config.targetL[1]) {
                 stop_row2 = true;
                 snprintf(stop_reason, sizeof(stop_reason), "Dat the tich muc tieu (%.2f L)", s_config.targetL[1]);
-            } else if (s_config.maxSeconds[1] > 0 && s_row2_elapsed_sec >= (float)s_config.maxSeconds[1]) {
+            } else if (!stop_row2 && s_config.maxSeconds[1] > 0 && s_row2_elapsed_sec >= (float)s_config.maxSeconds[1]) {
                 stop_row2 = true;
                 snprintf(stop_reason, sizeof(stop_reason), "Vuot thoi gian toi da (%u s)", s_config.maxSeconds[1]);
             }
 
             if (stop_row2) {
+                s_row2_high_confirm_sec = 0.0f;
+                s_row2_low_confirm_sec = 0.0f;
                 irrigation_set_row_valve(2, false);
                 s_system.rows[1].mode = ROW_MODE_SOAKING;
                 s_row2_soak_sec = 0.0f;
@@ -529,43 +579,68 @@ void irrigation_step_physics(uint32_t delta_ms, const float soil_pct[4], float t
         float target_c_eff = s_config.targetL[2] * vol_mult;
 
         if (soil_pct != NULL && s_system.rows[2].mode != ROW_MODE_FAULT_LOCKED && s_system.rows[2].mode != ROW_MODE_SOAKING) {
-            float avg_c = (soil_pct[2] + soil_pct[3]) / 2.0f;
-            if (!s_system.rows[2].valve && avg_c < (s_config.low[1] + boost)) {
-                s_system.rows[2].mode = ROW_MODE_AUTO;
-                s_row3_elapsed_sec = 0.0f;
-                s_row3_start_l = s_system.rows[2].daily_l;
-                irrigation_set_row_valve(3, true);
-                if (!s_system.pump) irrigation_set_pump(true);
+            float avg_c = (soil_pct[2] <= 0.5f && soil_pct[3] >= 20.0f) ? soil_pct[3] :
+                          (soil_pct[3] <= 0.5f && soil_pct[2] >= 20.0f) ? soil_pct[2] :
+                          ((soil_pct[2] + soil_pct[3]) / 2.0f);
+            if (!s_system.rows[2].valve) {
+                if (avg_c < (s_config.low[1] + boost)) {
+                    s_row3_low_confirm_sec += dt_sec;
+                    if (s_row3_low_confirm_sec >= 2.0f) {
+                        s_row3_low_confirm_sec = 0.0f;
+                        s_row3_high_confirm_sec = 0.0f;
+                        s_system.rows[2].mode = ROW_MODE_AUTO;
+                        s_row3_elapsed_sec = 0.0f;
+                        s_row3_start_l = s_system.rows[2].daily_l;
+                        irrigation_set_row_valve(3, true);
+                        if (!s_system.pump) irrigation_set_pump(true);
 
-                irrigation_event_info_t ev;
-                memset(&ev, 0, sizeof(ev));
-                strncpy(ev.type, "auto_start", sizeof(ev.type) - 1);
-                ev.row = 3;
-                snprintf(ev.reason, sizeof(ev.reason), "AUTO Hang C (VPD %.2f): am TB %.1f%% < %.1f%%",
-                         vpd, avg_c, s_config.low[1] + boost);
-                ev.has_reason = true;
-                if (s_event_callback) s_event_callback(&ev);
+                        irrigation_event_info_t ev;
+                        memset(&ev, 0, sizeof(ev));
+                        strncpy(ev.type, "auto_start", sizeof(ev.type) - 1);
+                        ev.row = 3;
+                        snprintf(ev.reason, sizeof(ev.reason), "AUTO Hang C (VPD %.2f): am TB %.1f%% < %.1f%%",
+                                 vpd, avg_c, s_config.low[1] + boost);
+                        ev.has_reason = true;
+                        if (s_event_callback) s_event_callback(&ev);
+                    }
+                } else {
+                    s_row3_low_confirm_sec = 0.0f;
+                }
             }
         }
 
         if (s_system.rows[2].mode == ROW_MODE_AUTO && s_system.rows[2].valve) {
             s_row3_elapsed_sec += dt_sec;
-            float avg_c = soil_pct ? ((soil_pct[2] + soil_pct[3]) / 2.0f) : 50.0f;
+            float avg_c = 50.0f;
+            if (soil_pct != NULL) {
+                avg_c = (soil_pct[2] <= 0.5f && soil_pct[3] >= 20.0f) ? soil_pct[3] :
+                        (soil_pct[3] <= 0.5f && soil_pct[2] >= 20.0f) ? soil_pct[2] :
+                        ((soil_pct[2] + soil_pct[3]) / 2.0f);
+            }
             bool stop_row3 = false;
             char stop_reason[64] = "Hang C hoan tat";
 
             if (avg_c >= (s_config.high[1] + boost)) {
-                stop_row3 = true;
-                snprintf(stop_reason, sizeof(stop_reason), "Dat nguong am cao (%.1f%% >= %.1f%%)", avg_c, s_config.high[1] + boost);
-            } else if ((s_system.rows[2].daily_l - s_row3_start_l) >= target_c_eff) {
+                s_row3_high_confirm_sec += dt_sec;
+                if (s_row3_high_confirm_sec >= 1.5f) {
+                    stop_row3 = true;
+                    snprintf(stop_reason, sizeof(stop_reason), "Dat nguong am cao (%.1f%% >= %.1f%%)", avg_c, s_config.high[1] + boost);
+                }
+            } else {
+                s_row3_high_confirm_sec = 0.0f;
+            }
+
+            if (!stop_row3 && (s_system.rows[2].daily_l - s_row3_start_l) >= target_c_eff) {
                 stop_row3 = true;
                 snprintf(stop_reason, sizeof(stop_reason), "Dat the tich muc tieu (%.2f L)", target_c_eff);
-            } else if (s_config.maxSeconds[2] > 0 && s_row3_elapsed_sec >= (float)s_config.maxSeconds[2]) {
+            } else if (!stop_row3 && s_config.maxSeconds[2] > 0 && s_row3_elapsed_sec >= (float)s_config.maxSeconds[2]) {
                 stop_row3 = true;
                 snprintf(stop_reason, sizeof(stop_reason), "Vuot thoi gian toi da (%u s)", s_config.maxSeconds[2]);
             }
 
             if (stop_row3) {
+                s_row3_high_confirm_sec = 0.0f;
+                s_row3_low_confirm_sec = 0.0f;
                 irrigation_set_row_valve(3, false);
                 s_system.rows[2].mode = ROW_MODE_SOAKING;
                 s_row3_soak_sec = 0.0f;
@@ -955,6 +1030,13 @@ bool irrigation_handle_config(const char *json_cfg)
 
     json_parse_float_array(json_cfg, "low", s_config.low, 2);
     json_parse_float_array(json_cfg, "high", s_config.high, 2);
+    for (uint8_t i = 0; i < 2; i++) {
+        if (s_config.low[i] > s_config.high[i]) {
+            float tmp = s_config.low[i];
+            s_config.low[i] = s_config.high[i];
+            s_config.high[i] = tmp;
+        }
+    }
 
     float soak[2];
     uint8_t nSoak = json_parse_float_array(json_cfg, "soakSeconds", soak, 2);

@@ -14,7 +14,7 @@
 #include "usbd_cdc_if.h"
 #include "usb_device.h"
 extern USBD_HandleTypeDef hUsbDeviceFS;
-static uint8_t s_usb_tx_buf[512];
+static uint8_t s_usb_tx_buf[768];
 #endif
 
 ec600n_parser_ctx_t g_ec600n_parser;
@@ -25,14 +25,16 @@ ec600n_parser_ctx_t g_ec600n_parser;
 void ec600n_log(const char *fmt, ...)
 {
 #if (EC600N_DEBUG_ENABLE == 1)
-    char log_buf[384];
+    char log_buf[768];
     va_list args;
     va_start(args, fmt);
     int len = vsnprintf(log_buf, sizeof(log_buf), fmt, args);
     va_end(args);
 
     if (len <= 0) return;
-    if (len > (int)sizeof(s_usb_tx_buf)) len = sizeof(s_usb_tx_buf);
+    if (len >= (int)sizeof(log_buf)) {
+        len = (int)sizeof(log_buf) - 1;
+    }
 
 #if (EC600N_DEBUG_USE_USB_CDC == 1)
     if (hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED)
@@ -43,7 +45,7 @@ void ec600n_log(const char *fmt, ...)
         {
             if (HAL_GetTick() - start > 20) return; /* Drop packet instead of corrupting ongoing USB transfer */
         }
-        memcpy(s_usb_tx_buf, log_buf, len);
+        memcpy(s_usb_tx_buf, log_buf, (size_t)len);
         CDC_Transmit_FS(s_usb_tx_buf, (uint16_t)len);
     }
 #else
@@ -185,14 +187,13 @@ void ec600n_parser_process(void)
     static bool s_in_qmtrecv = false;
 
     while (ec600n_uart_pop(&b)) {
-        /* Prompt '>' detection for data entry commands (no newline) */
-        if (b == '>' && g_ec600n_parser.waiting_response &&
+        /* Prompt '>' detection for data entry commands (only at start of line, not inside +QMTRECV) */
+        if (b == '>' && !s_in_qmtrecv && g_ec600n_parser.line_len == 0 &&
+            g_ec600n_parser.waiting_response &&
             g_ec600n_parser.expected_resp &&
             strcmp(g_ec600n_parser.expected_resp, ">") == 0) {
             g_ec600n_parser.cmd_status = EC600N_OK;
             g_ec600n_parser.waiting_response = false;
-            g_ec600n_parser.line_len = 0;
-            s_in_qmtrecv = false;
             continue;
         }
 

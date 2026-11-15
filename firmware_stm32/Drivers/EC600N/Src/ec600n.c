@@ -280,6 +280,12 @@ static void resubscribe_all_topics(void)
     ec600n_log("[EC600N] Subscribing Config topic '%s' (QoS 1)...\r\n", EC600N_TOPIC_CONFIG);
     ec600n_mqtt_client_sub(EC600N_MQTT_CLIENT_IDX, EC600N_TOPIC_CONFIG, 1, EC600N_MQTT_SUB_TIMEOUT_MS);
 
+    /* Allow broker retained /config message (+QMTRECV) to arrive before starting publish */
+    uint32_t wait_retained = HAL_GetTick();
+    while (HAL_GetTick() - wait_retained < 350) {
+        ec600n_parser_process();
+    }
+
     /* Subscribe all application-registered topics */
     for (uint8_t i = 0; i < g_ec600n_dev.sub_count; i++) {
         if (g_ec600n_dev.sub_topics[i].active) {

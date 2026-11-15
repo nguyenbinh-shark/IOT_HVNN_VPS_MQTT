@@ -159,8 +159,17 @@ static uint16_t read_soil_moisture_filtered_raw(uint32_t channel)
   ADC_ChannelConfTypeDef sConfig = {0};
   sConfig.Channel = channel;
   sConfig.Rank = 1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_84CYCLES; /* 84 cycles for analog capacitor settling */
+  sConfig.SamplingTime = ADC_SAMPLETIME_480CYCLES; /* 480 cycles for high-impedance capacitive sensor settling */
   HAL_ADC_ConfigChannel(&hadc1, &sConfig);
+
+  /* Allow internal ADC MUX to settle and perform 2 dummy reads to flush Sample & Hold capacitor */
+  for (volatile int d = 0; d < 400; d++);
+  for (uint8_t dummy = 0; dummy < 2; dummy++) {
+    HAL_ADC_Start(&hadc1);
+    HAL_ADC_PollForConversion(&hadc1, 10);
+    (void)HAL_ADC_GetValue(&hadc1);
+    HAL_ADC_Stop(&hadc1);
+  }
 
   #define ADC_SAMPLE_COUNT 16
   uint16_t samples[ADC_SAMPLE_COUNT];
@@ -184,17 +193,91 @@ static uint16_t read_soil_moisture_filtered_raw(uint32_t channel)
   return (uint16_t)(sum / (ADC_SAMPLE_COUNT - 4));
 }
 
-/* Helper to read all 4 soil sensors, calculate percentages, and apply EMA low-pass filter */
+static uint8_t get_active_relay_mask(void)
+{
+  irrigation_state_t st = {0};
+  irrigation_get_state(&st);
+  return (uint8_t)((st.pump   ? 0x01U : 0x00U) |
+                   (st.valve1 ? 0x02U : 0x00U) |
+                   (st.valve2 ? 0x04U : 0x00U) |
+                   (st.valve3 ? 0x08U : 0x00U));
+}
+
+static uint32_t s_relay_change_tick = 0;
+
+/* Helper to read all 4 soil sensors, compensate relay GND/Vref shift, and apply EMA low-pass filter */
 static void read_all_soil_moisture_pct(float soil_pct[4])
 {
-  static float s_ema_soil_pct[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
+  static float    s_ema_soil_pct[4]     = {-1.0f, -1.0f, -1.0f, -1.0f};
+  static uint16_t s_baseline_raw[4]     = {0, 0, 0, 0};
+  static int16_t  s_relay_adc_offset[4] = {0, 0, 0, 0};
+  static uint8_t  s_prev_relay_mask     = 0xFFU;
+  static bool     s_relay_offset_pending = false;
+  static uint32_t s_last_adc_sample_tick = 0;
+
+  uint32_t now = HAL_GetTick();
+  uint8_t mask = get_active_relay_mask();
+
+  if (s_prev_relay_mask == 0xFFU) {
+    s_prev_relay_mask = mask;
+  } else if (mask != s_prev_relay_mask) {
+    s_prev_relay_mask = mask;
+    s_relay_change_tick = now;
+    if (mask == 0U) {
+      /* All relays OFF: clear relay load offset and wait for rail recovery */
+      for (uint8_t i = 0; i < 4; i++) {
+        s_relay_adc_offset[i] = 0;
+      }
+      s_relay_offset_pending = false;
+    } else {
+      /* Relay(s) switched ON/changed: wait for coil & supply rail to settle, then tare offset */
+      s_relay_offset_pending = true;
+    }
+  }
+
+  /* Hold previous clean reading during 250ms relay switching settling window */
+  if (s_ema_soil_pct[0] >= 0.0f) {
+    if ((now - s_relay_change_tick) < 250U) {
+      for (uint8_t i = 0; i < 4; i++) {
+        soil_pct[i] = s_ema_soil_pct[i];
+      }
+      return;
+    }
+    if (!s_relay_offset_pending && (now - s_last_adc_sample_tick) < 250U) {
+      for (uint8_t i = 0; i < 4; i++) {
+        soil_pct[i] = s_ema_soil_pct[i];
+      }
+      return;
+    }
+  }
+
+  s_last_adc_sample_tick = now;
+
+  uint16_t raw[4];
+  raw[0] = read_soil_moisture_filtered_raw(ADC_CHANNEL_0);
+  raw[1] = read_soil_moisture_filtered_raw(ADC_CHANNEL_1);
+  raw[2] = read_soil_moisture_filtered_raw(ADC_CHANNEL_2);
+  raw[3] = read_soil_moisture_filtered_raw(ADC_CHANNEL_3);
+
+  if (s_relay_offset_pending) {
+    for (uint8_t i = 0; i < 4; i++) {
+      if (s_baseline_raw[i] > 0U && raw[i] > s_baseline_raw[i]) {
+        s_relay_adc_offset[i] = (int16_t)(raw[i] - s_baseline_raw[i]);
+      } else {
+        s_relay_adc_offset[i] = 0;
+      }
+    }
+    s_relay_offset_pending = false;
+  }
 
   for (uint8_t i = 0; i < 4; i++) {
-    uint32_t channel = (i == 0) ? ADC_CHANNEL_0 :
-                       (i == 1) ? ADC_CHANNEL_1 :
-                       (i == 2) ? ADC_CHANNEL_2 : ADC_CHANNEL_3;
-    uint16_t raw = read_soil_moisture_filtered_raw(channel);
-    float instant_pct = irrigation_calc_soil_pct(i, raw);
+    int32_t comp = (int32_t)raw[i] - (int32_t)s_relay_adc_offset[i];
+    if (comp < 0) comp = 0;
+    if (comp > 4095) comp = 4095;
+    uint16_t raw_comp = (uint16_t)comp;
+
+    s_baseline_raw[i] = raw_comp;
+    float instant_pct = irrigation_calc_soil_pct(i, raw_comp);
 
     if (s_ema_soil_pct[i] < 0.0f) {
       s_ema_soil_pct[i] = instant_pct;
@@ -218,22 +301,18 @@ static void read_all_soil_sensors_debug(uint16_t raw_out[4], float pct_out[4])
 }
 
 /* Send Telemetry packet matching README_FIRMWARE_MQTT.md Section 4 */
-static void send_telemetry_publish(void)
+static bool send_telemetry_publish(void)
 {
   if (!EC600N_IsMQTTConnected() || !EC600N_IsReady()) {
-    return; /* 4G LTE or MQTT not ready yet */
+    return false; /* 4G LTE or MQTT not ready yet */
   }
 
   float soil_pct[4];
   read_all_soil_moisture_pct(soil_pct);
 
-  /* Read real temperature & humidity from AHT30 via I2C1 (with fallback if sensor disconnected) */
+  /* Use cached temperature & humidity updated every 1s in main loop (avoids 80ms I2C delay during publish) */
   float temp_c = s_cached_temp;
   float rh_pct = s_cached_rh;
-  if (aht30_read(&hi2c1, &temp_c, &rh_pct)) {
-    s_cached_temp = temp_c;
-    s_cached_rh = rh_pct;
-  }
   int16_t rssi = EC600N_GetRssiDbm();
 
   char telemetry_buf[640];
@@ -246,8 +325,9 @@ static void send_telemetry_publish(void)
   if (len > 0) {
     ec600n_log("[APP] Telemetry -> '%s' (%u bytes):\r\n%s\r\n",
                EC600N_TOPIC_DATA, len, telemetry_buf);
-    EC600N_PublishEx(EC600N_TOPIC_DATA, (const uint8_t *)telemetry_buf, len, 1, 0);
+    return (EC600N_PublishEx(EC600N_TOPIC_DATA, (const uint8_t *)telemetry_buf, len, 1, 0) == EC600N_OK);
   }
+  return false;
 }
 
 /* Multi-Topic MQTT incoming message router (Non-blocking & Asynchronous) */
@@ -255,7 +335,7 @@ static void on_mqtt_message_received(const char *topic, const uint8_t *payload, 
 {
   ec600n_log("[APP] MQTT Recv on topic '%s': %.*s\r\n", topic, len, payload);
 
-  char json_buf[512] = {0};
+  char json_buf[1024] = {0};
   if (len < sizeof(json_buf)) {
     memcpy(json_buf, payload, len);
     json_buf[len] = '\0';
@@ -390,6 +470,10 @@ int main(void)
   /* Initialize Irrigation Actuators & Safety Interlocks */
   irrigation_init();
   irrigation_set_event_callback(on_irrigation_event);
+  {
+    float init_soil[4];
+    read_all_soil_moisture_pct(init_soil);
+  }
 
   /* Initialize Console CLI with default boot mode */
   console_cli_init(DEFAULT_BOOT_MODE);
@@ -487,9 +571,9 @@ int main(void)
       /* Service EC600N state machine, DMA reception, and URC dispatcher */
       EC600N_Process();
 
-      /* Periodically update cached temperature & humidity from AHT30 every 1s */
+      /* Periodically update cached temperature & humidity from AHT30 every 1s (skip during relay transient) */
       static uint32_t s_last_aht30_read = 0;
-      if (now - s_last_aht30_read >= 1000) {
+      if ((now - s_last_aht30_read >= 1000) && (now - s_relay_change_tick >= 250)) {
         s_last_aht30_read = now;
         float t, h;
         if (aht30_read(&hi2c1, &t, &h)) {
@@ -510,6 +594,8 @@ int main(void)
       /* Outbound MQTT serialized publisher (only when modem is READY and CONNECTED) */
       if (EC600N_IsMQTTConnected() && EC600N_IsReady()) {
         static uint32_t s_last_network_sync_tick = 0;
+        static uint32_t s_last_mqtt_pub_tick = 0;
+
         /* Tự động đồng bộ giờ RTC từ mạng 4G/NTP khi vừa kết nối hoặc định kỳ mỗi 1 giờ để chống trôi thạch anh */
         if (s_last_network_sync_tick == 0 || (now - s_last_network_sync_tick >= 3600000)) {
           s_last_network_sync_tick = now;
@@ -520,34 +606,39 @@ int main(void)
         }
 
         if (!initial_telemetry_sent) {
-          initial_telemetry_sent = true;
-          last_telemetry_tick = now;
-          s_last_telemetry_sent_tick = now;
-
           ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
-          send_telemetry_publish();
-        } else {
-          /* Priority 1: Dispatch any pending command/actuator events */
+          if (send_telemetry_publish()) {
+            initial_telemetry_sent = true;
+          }
+          last_telemetry_tick = HAL_GetTick();
+          s_last_telemetry_sent_tick = last_telemetry_tick;
+          s_last_mqtt_pub_tick = last_telemetry_tick;
+        } else if (now - s_last_mqtt_pub_tick >= 150) {
+          /* Priority 1: Dispatch any pending command/actuator events (spaced by >=150ms) */
           pending_event_t ev;
           if (dequeue_event(&ev)) {
             ec600n_log("[APP] Dispatching Event -> '%s': %s\r\n", EC600N_TOPIC_EVENTS, ev.json);
             EC600N_PublishEx(EC600N_TOPIC_EVENTS, (const uint8_t *)ev.json, ev.len, 1, 0);
-            HAL_Delay(30);
+            s_last_mqtt_pub_tick = HAL_GetTick();
           }
           /* Priority 2: State-change telemetry requested by downlink command (rate-limited) */
           else if (s_telemetry_requested && (now - s_last_telemetry_sent_tick >= MIN_TELEMETRY_INTERVAL_MS)) {
-            s_telemetry_requested = false;
-            last_telemetry_tick = now;
-            s_last_telemetry_sent_tick = now;
             ec600n_log("[APP] Dispatching State Change Telemetry...\r\n");
-            send_telemetry_publish();
+            if (send_telemetry_publish()) {
+              s_telemetry_requested = false;
+            }
+            last_telemetry_tick = HAL_GetTick();
+            s_last_telemetry_sent_tick = last_telemetry_tick;
+            s_last_mqtt_pub_tick = last_telemetry_tick;
           }
           /* Priority 3: Periodic sensor telemetry */
           else if (now - last_telemetry_tick >= TELEMETRY_INTERVAL_MS) {
-            last_telemetry_tick = now;
-            s_last_telemetry_sent_tick = now;
-            s_telemetry_requested = false;
-            send_telemetry_publish();
+            if (send_telemetry_publish()) {
+              s_telemetry_requested = false;
+            }
+            last_telemetry_tick = HAL_GetTick();
+            s_last_telemetry_sent_tick = last_telemetry_tick;
+            s_last_mqtt_pub_tick = last_telemetry_tick;
           }
         }
       } else {

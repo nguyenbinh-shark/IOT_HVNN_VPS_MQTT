@@ -367,6 +367,8 @@ ec600n_err_t ec600n_mqtt_client_pub(uint8_t client_idx,
                                     uint8_t retain,
                                     uint32_t timeout_ms)
 {
+    static uint8_t s_consec_pub_failures = 0;
+
     if (topic == NULL || payload == NULL || length == 0) {
         return EC600N_ERR_PARAM;
     }
@@ -380,22 +382,51 @@ ec600n_err_t ec600n_mqtt_client_pub(uint8_t client_idx,
         return EC600N_ERR_BUSY;
     }
 
-    uint16_t msgid = (qos > 0) ? g_ec600n_mqtt.next_pub_msgid++ : 0;
-    if (g_ec600n_mqtt.next_pub_msgid == 0) g_ec600n_mqtt.next_pub_msgid = 1;
+    /* Drain any pending incoming UART URCs (+QMTRECV) before issuing AT+QMTPUBEX */
+    ec600n_parser_process();
 
-    char cmd[160];
-    snprintf(cmd, sizeof(cmd), "AT+QMTPUBEX=%u,%u,%u,%u,\"%s\",%u",
-             (unsigned int)client_idx, (unsigned int)msgid, (unsigned int)qos, (unsigned int)retain, topic, (unsigned int)length);
+    ec600n_err_t ret = EC600N_ERR_TIMEOUT;
 
-    g_ec600n_mqtt.pub_pending = true;
-    g_ec600n_mqtt.pub_result  = -1;
-    g_ec600n_mqtt.pub_msgid_expected = msgid;
+    for (uint8_t attempt = 0; attempt < 2; attempt++) {
+        uint16_t msgid = (qos > 0) ? g_ec600n_mqtt.next_pub_msgid++ : 0;
+        if (g_ec600n_mqtt.next_pub_msgid == 0) g_ec600n_mqtt.next_pub_msgid = 1;
 
-    /* 1. Send AT+QMTPUBEX and wait for prompt '>' */
-    ec600n_err_t ret = ec600n_parser_send_cmd(cmd, ">", NULL, 0, 3000);
-    if (ret != EC600N_OK) {
+        char cmd[160];
+        snprintf(cmd, sizeof(cmd), "AT+QMTPUBEX=%u,%u,%u,%u,\"%s\",%u",
+                 (unsigned int)client_idx, (unsigned int)msgid, (unsigned int)qos, (unsigned int)retain, topic, (unsigned int)length);
+
+        g_ec600n_mqtt.pub_pending = true;
+        g_ec600n_mqtt.pub_result  = -1;
+        g_ec600n_mqtt.pub_msgid_expected = msgid;
+
+        /* 1. Send AT+QMTPUBEX and wait for prompt '>' */
+        ret = ec600n_parser_send_cmd(cmd, ">", NULL, 0, 3000);
+        if (ret == EC600N_OK) {
+            break;
+        }
+
         g_ec600n_mqtt.pub_pending = false;
-        ec600n_log("[EC600N MQTT] Prompt '>' not received for publish (err: %d)\r\n", ret);
+        ec600n_log("[EC600N MQTT] Prompt '>' not received for publish (err: %d, attempt %u/2)\r\n",
+                   ret, (unsigned int)(attempt + 1));
+
+        /* Send ESC (0x1B) + CRLF to abort any late/stuck data-entry prompt and flush AT line */
+        const uint8_t esc_seq[3] = { 0x1B, '\r', '\n' };
+        ec600n_parser_send_raw(esc_seq, sizeof(esc_seq), 200);
+
+        uint32_t t_flush = HAL_GetTick();
+        while (HAL_GetTick() - t_flush < 80) {
+            ec600n_parser_process();
+        }
+    }
+
+    if (ret != EC600N_OK) {
+        if (++s_consec_pub_failures >= 3) {
+            s_consec_pub_failures = 0;
+            g_ec600n_mqtt.is_connected = false;
+            if (g_ec600n_mqtt.status_cb) {
+                g_ec600n_mqtt.status_cb(false);
+            }
+        }
         return ret;
     }
 
@@ -414,11 +445,22 @@ ec600n_err_t ec600n_mqtt_client_pub(uint8_t client_idx,
         if (HAL_GetTick() - start >= timeout_ms) {
             g_ec600n_mqtt.pub_pending = false;
             ec600n_log("[EC600N MQTT] Timeout waiting for +QMTPUBEX ACK\r\n");
+            if (++s_consec_pub_failures >= 3) {
+                s_consec_pub_failures = 0;
+                g_ec600n_mqtt.is_connected = false;
+                if (g_ec600n_mqtt.status_cb) {
+                    g_ec600n_mqtt.status_cb(false);
+                }
+            }
             return EC600N_ERR_TIMEOUT;
         }
     }
 
-    return (g_ec600n_mqtt.pub_result == 0) ? EC600N_OK : EC600N_ERR_MQTT;
+    if (g_ec600n_mqtt.pub_result == 0) {
+        s_consec_pub_failures = 0;
+        return EC600N_OK;
+    }
+    return EC600N_ERR_MQTT;
 }
 
 /* -------------------------------------------------------------------------- */
