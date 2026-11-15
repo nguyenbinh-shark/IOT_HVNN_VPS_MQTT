@@ -17,7 +17,7 @@ Repo nội bộ cho nhóm cộng tác phát triển hệ thống **3 hàng A/B/C
 
 **Bắt đầu theo công việc:**
 
-- Viết firmware: [README firmware MQTT](docs/README_FIRMWARE_MQTT.md).
+- Viết firmware: [README firmware MQTT](docs/README_FIRMWARE_MQTT.md) & [Tài liệu Firmware STM32F401 + EC600N](firmware_stm32/README.md).
 - Tra cấu hình/tài khoản/API nội bộ: [Thông tin hệ thống](docs/THONG_TIN_HE_THONG.md).
 - Vận hành và bảo trì VPS: [Hướng dẫn chi tiết](docs/HUONG_DAN_VAN_HANH_VPS.md).
 - Sao lưu Drive: [Hướng dẫn Apps Script](docs/GOOGLE_DRIVE_APPS_SCRIPT.md).
@@ -34,6 +34,7 @@ backend/                 FastAPI, MQTT, SQLite, CSV, API sao lưu Drive
   templates/             Trang mô tả database
   test_*.py              Kiểm thử API sao lưu bằng SQLite tạm
 web-hmi/                 Nguồn React/TypeScript, Vite và giao diện sáng/tối
+firmware_stm32/          Firmware chính STM32F401CCU6 + Quectel EC600N 4G LTE (CMake/Ninja) & Bộ test_firmware.py
 firmware/                Firmware ESP32-S3 tham khảo + A7670C
 google-apps-script/      Mã sao lưu Drive và kiểm thử mock
 scripts/                 Ba công cụ kiểm tra/restart/kiểm tra simulator
