@@ -325,9 +325,27 @@ static bool send_telemetry_publish(void)
   if (len > 0) {
     ec600n_log("[APP] Telemetry -> '%s' (%u bytes):\r\n%s\r\n",
                EC600N_TOPIC_DATA, len, telemetry_buf);
-    return (EC600N_PublishEx(EC600N_TOPIC_DATA, (const uint8_t *)telemetry_buf, len, 1, 0) == EC600N_OK);
+    return EC600N_PublishEx(EC600N_TOPIC_DATA, (const uint8_t *)telemetry_buf, len, 1, 0);
   }
   return false;
+}
+
+/* Publish telemetry while preserving concurrent /command or /config requests and updating rate-limit ticks */
+static bool dispatch_telemetry_publish(uint32_t *last_telemetry_tick,
+                                       uint32_t *last_mqtt_pub_tick)
+{
+  bool had_req = s_telemetry_requested;
+  s_telemetry_requested = false;
+  bool ok = send_telemetry_publish();
+  if (!ok && had_req) {
+    s_telemetry_requested = true;
+  }
+
+  uint32_t pub_done = HAL_GetTick();
+  *last_telemetry_tick = pub_done;
+  s_last_telemetry_sent_tick = pub_done;
+  *last_mqtt_pub_tick = (pub_done != 0U) ? pub_done : 1U;
+  return ok;
 }
 
 /* Multi-Topic MQTT incoming message router (Non-blocking & Asynchronous) */
@@ -591,10 +609,11 @@ int main(void)
         irrigation_step_physics(delta_physics, current_soil_pct, s_cached_temp, s_cached_rh);
       }
 
+      static uint32_t s_last_mqtt_pub_tick = 0;
+
       /* Outbound MQTT serialized publisher (only when modem is READY and CONNECTED) */
       if (EC600N_IsMQTTConnected() && EC600N_IsReady()) {
         static uint32_t s_last_network_sync_tick = 0;
-        static uint32_t s_last_mqtt_pub_tick = 0;
 
         /* Tự động đồng bộ giờ RTC từ mạng 4G/NTP khi vừa kết nối hoặc định kỳ mỗi 1 giờ để chống trôi thạch anh */
         if (s_last_network_sync_tick == 0 || (now - s_last_network_sync_tick >= 3600000)) {
@@ -606,13 +625,12 @@ int main(void)
         }
 
         if (!initial_telemetry_sent) {
-          ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
-          if (send_telemetry_publish()) {
-            initial_telemetry_sent = true;
+          if (s_last_mqtt_pub_tick == 0 || (now - s_last_mqtt_pub_tick >= MIN_TELEMETRY_INTERVAL_MS)) {
+            ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
+            if (dispatch_telemetry_publish(&last_telemetry_tick, &s_last_mqtt_pub_tick)) {
+              initial_telemetry_sent = true;
+            }
           }
-          last_telemetry_tick = HAL_GetTick();
-          s_last_telemetry_sent_tick = last_telemetry_tick;
-          s_last_mqtt_pub_tick = last_telemetry_tick;
         } else if (now - s_last_mqtt_pub_tick >= 150) {
           /* Priority 1: Dispatch any pending command/actuator events (spaced by >=150ms) */
           pending_event_t ev;
@@ -624,25 +642,16 @@ int main(void)
           /* Priority 2: State-change telemetry requested by downlink command (rate-limited) */
           else if (s_telemetry_requested && (now - s_last_telemetry_sent_tick >= MIN_TELEMETRY_INTERVAL_MS)) {
             ec600n_log("[APP] Dispatching State Change Telemetry...\r\n");
-            if (send_telemetry_publish()) {
-              s_telemetry_requested = false;
-            }
-            last_telemetry_tick = HAL_GetTick();
-            s_last_telemetry_sent_tick = last_telemetry_tick;
-            s_last_mqtt_pub_tick = last_telemetry_tick;
+            dispatch_telemetry_publish(&last_telemetry_tick, &s_last_mqtt_pub_tick);
           }
           /* Priority 3: Periodic sensor telemetry */
           else if (now - last_telemetry_tick >= TELEMETRY_INTERVAL_MS) {
-            if (send_telemetry_publish()) {
-              s_telemetry_requested = false;
-            }
-            last_telemetry_tick = HAL_GetTick();
-            s_last_telemetry_sent_tick = last_telemetry_tick;
-            s_last_mqtt_pub_tick = last_telemetry_tick;
+            dispatch_telemetry_publish(&last_telemetry_tick, &s_last_mqtt_pub_tick);
           }
         }
       } else {
         initial_telemetry_sent = false;
+        s_last_mqtt_pub_tick = 0;
       }
 
       /* Heartbeat LED blink every 1 second */

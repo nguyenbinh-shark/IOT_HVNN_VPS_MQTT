@@ -2,16 +2,6 @@
 	"configurations" : 
 	[
 		{
-			"abstractTargets" : 
-			[
-				{
-					"directoryIndex" : 1,
-					"id" : "stm32cubemx::@768a070a0fe75716b479",
-					"jsonFile" : "target-stm32cubemx-Debug-c7ed0e857b3e19d9e946.json",
-					"name" : "stm32cubemx",
-					"projectIndex" : 0
-				}
-			],
 			"directories" : 
 			[
 				{
@@ -20,7 +10,7 @@
 					[
 						1
 					],
-					"jsonFile" : "directory-.-Debug-b5805d5c08fd3d92def4.json",
+					"jsonFile" : "directory-.-Debug-d0094a50bb2071803777.json",
 					"minimumCMakeVersion" : 
 					{
 						"string" : "3.22"
@@ -33,12 +23,8 @@
 					]
 				},
 				{
-					"abstractTargetIndexes" : 
-					[
-						0
-					],
 					"build" : "cmake/stm32cubemx",
-					"jsonFile" : "directory-cmake.stm32cubemx-Debug-5b3c2a2eeda9743e1cd9.json",
+					"jsonFile" : "directory-cmake.stm32cubemx-Debug-a874d3cc84b5982fda2e.json",
 					"minimumCMakeVersion" : 
 					{
 						"string" : "3.22"
@@ -57,10 +43,6 @@
 			"projects" : 
 			[
 				{
-					"abstractTargetIndexes" : 
-					[
-						0
-					],
 					"directoryIndexes" : 
 					[
 						0,
@@ -80,21 +62,21 @@
 				{
 					"directoryIndex" : 1,
 					"id" : "STM32_Drivers::@768a070a0fe75716b479",
-					"jsonFile" : "target-STM32_Drivers-Debug-b686ccd88a91bb127aab.json",
+					"jsonFile" : "target-STM32_Drivers-Debug-53ecf85a37de7f927761.json",
 					"name" : "STM32_Drivers",
 					"projectIndex" : 0
 				},
 				{
 					"directoryIndex" : 1,
 					"id" : "USB_Device_Library::@768a070a0fe75716b479",
-					"jsonFile" : "target-USB_Device_Library-Debug-e585b0dbf5a243bcc8b2.json",
+					"jsonFile" : "target-USB_Device_Library-Debug-d15f96cf0f8aee8ffdf2.json",
 					"name" : "USB_Device_Library",
 					"projectIndex" : 0
 				},
 				{
 					"directoryIndex" : 0,
 					"id" : "firmware::@6890427a1f51a3e7e1df",
-					"jsonFile" : "target-firmware-Debug-3717437b31cdf734de7a.json",
+					"jsonFile" : "target-firmware-Debug-b53ba037304821ca889d.json",
 					"name" : "firmware",
 					"projectIndex" : 0
 				}
@@ -104,12 +86,12 @@
 	"kind" : "codemodel",
 	"paths" : 
 	{
-		"build" : "C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/build/Debug",
-		"source" : "C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32"
+		"build" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/build/Debug",
+		"source" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32"
 	},
 	"version" : 
 	{
 		"major" : 2,
-		"minor" : 11
+		"minor" : 7
 	}
 }

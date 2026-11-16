@@ -8,34 +8,34 @@
 		},
 		"paths" : 
 		{
-			"cmake" : "C:/Program Files/CMake/bin/cmake.exe",
-			"cpack" : "C:/Program Files/CMake/bin/cpack.exe",
-			"ctest" : "C:/Program Files/CMake/bin/ctest.exe",
-			"root" : "C:/Program Files/CMake/share/cmake-4.4"
+			"cmake" : "C:/Strawberry/c/bin/cmake.exe",
+			"cpack" : "C:/Strawberry/c/bin/cpack.exe",
+			"ctest" : "C:/Strawberry/c/bin/ctest.exe",
+			"root" : "C:/Strawberry/c/share/cmake-3.29"
 		},
 		"version" : 
 		{
 			"isDirty" : false,
-			"major" : 4,
-			"minor" : 4,
-			"patch" : 0,
-			"string" : "4.4.0-rc2",
-			"suffix" : "rc2"
+			"major" : 3,
+			"minor" : 29,
+			"patch" : 2,
+			"string" : "3.29.2",
+			"suffix" : ""
 		}
 	},
 	"objects" : 
 	[
 		{
-			"jsonFile" : "codemodel-v2-f0ed6b130765175094bf.json",
+			"jsonFile" : "codemodel-v2-37f6b207a7a073b2f236.json",
 			"kind" : "codemodel",
 			"version" : 
 			{
 				"major" : 2,
-				"minor" : 11
+				"minor" : 7
 			}
 		},
 		{
-			"jsonFile" : "cache-v2-48b5ed0e3ed7c29badab.json",
+			"jsonFile" : "cache-v2-ed193849f3bb6f9c613a.json",
 			"kind" : "cache",
 			"version" : 
 			{
@@ -44,21 +44,21 @@
 			}
 		},
 		{
-			"jsonFile" : "cmakeFiles-v1-333ade018a3ba418f243.json",
+			"jsonFile" : "cmakeFiles-v1-21c8b5d26b83361d66d8.json",
 			"kind" : "cmakeFiles",
 			"version" : 
 			{
 				"major" : 1,
-				"minor" : 1
+				"minor" : 0
 			}
 		},
 		{
-			"jsonFile" : "toolchains-v1-bc61edc2bc41497a21e6.json",
+			"jsonFile" : "toolchains-v1-63df0455534759a67911.json",
 			"kind" : "toolchains",
 			"version" : 
 			{
 				"major" : 1,
-				"minor" : 1
+				"minor" : 0
 			}
 		}
 	],
@@ -90,7 +90,7 @@
 				"responses" : 
 				[
 					{
-						"jsonFile" : "cache-v2-48b5ed0e3ed7c29badab.json",
+						"jsonFile" : "cache-v2-ed193849f3bb6f9c613a.json",
 						"kind" : "cache",
 						"version" : 
 						{
@@ -99,30 +99,30 @@
 						}
 					},
 					{
-						"jsonFile" : "codemodel-v2-f0ed6b130765175094bf.json",
+						"jsonFile" : "codemodel-v2-37f6b207a7a073b2f236.json",
 						"kind" : "codemodel",
 						"version" : 
 						{
 							"major" : 2,
-							"minor" : 11
+							"minor" : 7
 						}
 					},
 					{
-						"jsonFile" : "toolchains-v1-bc61edc2bc41497a21e6.json",
+						"jsonFile" : "toolchains-v1-63df0455534759a67911.json",
 						"kind" : "toolchains",
 						"version" : 
 						{
 							"major" : 1,
-							"minor" : 1
+							"minor" : 0
 						}
 					},
 					{
-						"jsonFile" : "cmakeFiles-v1-333ade018a3ba418f243.json",
+						"jsonFile" : "cmakeFiles-v1-21c8b5d26b83361d66d8.json",
 						"kind" : "cmakeFiles",
 						"version" : 
 						{
 							"major" : 1,
-							"minor" : 1
+							"minor" : 0
 						}
 					}
 				]
