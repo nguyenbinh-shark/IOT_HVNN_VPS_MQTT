@@ -61,7 +61,7 @@ Lịch 15 phút không bảo đảm đúng từng giây; khi Google trì hoãn h
 - Nếu database được thay/phục hồi, cần kiểm tra cursor. API trả HTTP 409 khi mốc vượt database. Trường hợp cần lấy lại từ đầu, sau khi đối chiếu nguồn dữ liệu và thư mục đích, xóa **duy nhất `BACKUP_CURSOR_V2`** trong Script properties rồi chạy `backupNow`; dữ liệu đang có trên Drive được đối chiếu ID, không tự xóa.
 - Cursor được ràng buộc với URL API và thư mục đích. Nếu đổi API/thư mục, script yêu cầu kiểm tra trước khi đặt lại mốc để tránh bỏ sót lịch sử.
 - Không xóa dữ liệu trên VPS. Không tự xóa file Drive. Gặp file/thư mục trùng tên, ID trùng hoặc cùng ID khác nội dung thì báo lỗi để đối chiếu.
-- File trên 8 MB sẽ báo lỗi và không tăng cursor của trang đó; cần chia nhỏ CSV khi gặp giới hạn này.
+- File trên 40 MB sẽ báo lỗi và không tăng cursor của trang đó (Google Apps Script giới hạn tối đa 50 MB cho mỗi Blob); cần chia nhỏ CSV khi gặp giới hạn này.
 - Hạn mức trigger dùng chung theo tài khoản. Kiểm tra thời gian thực tế trong Executions; nếu lượt chạy tăng lâu, cần tăng khoảng lịch hoặc chia dữ liệu.
 
 ## Đã kiểm tra / còn cần xác minh

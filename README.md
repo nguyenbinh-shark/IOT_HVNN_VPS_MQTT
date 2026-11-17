@@ -94,10 +94,10 @@ Mở terminal riêng ở thư mục gốc, chạy `run-simulator.bat`, hoặc:
 
 ```powershell
 cd backend
-.venv/Scripts/python.exe simulate_stm32.py --device-id stm32_hvnn_test_01 --interval 5
+.venv/Scripts/python.exe simulate_stm32.py --device-id sim_stm32_local_01 --interval 5
 ```
 
-Sim đọc cấu hình MQTT từ `.env`. Nếu sim dùng broker chung của VPS, dữ liệu mô phỏng và các lệnh dành cho ID đó sẽ đi vào hệ thống chung. Thiết bị thật mới cần ID riêng; nếu thay thế ID của sim thì dừng sim trước.
+Sim đọc cấu hình MQTT từ `.env`, nhưng dùng mã riêng `SIMULATOR_DEVICE_ID=sim_stm32_local_01`; không lấy `DEFAULT_DEVICE_ID` của trạm thật. ID truyền qua `--device-id` cũng phải bắt đầu bằng `sim_`, chỉ chứa chữ, số, `_` hoặc `-`. Khi dùng broker chung của VPS, sim xuất hiện dưới thiết bị riêng và chỉ gửi/nhận trên `iot/devices/sim_stm32_local_01/...`; không gán tiền tố `sim_` cho thiết bị thật. Mỗi sim chạy đồng thời cần ID riêng. Dừng rồi mở lại sim sau khi đổi ID.
 
 ## Phát triển frontend
 

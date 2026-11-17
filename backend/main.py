@@ -37,7 +37,7 @@ def seed_initial_records():
     try:
         default_dev_id = os.getenv("DEFAULT_DEVICE_ID", "stm32_01").strip() or "stm32_01"
         default_dev_name = os.getenv("DEFAULT_DEVICE_NAME", "Hệ thống tưới cà chua 3 hàng (HVNN)")
-        if not db.get(Device, default_dev_id):
+        if db.query(Device).count() == 0:
             db.add(Device(id=default_dev_id, name=default_dev_name, type="tomato_irrigation_3row", status="offline"))
 
         preset_accounts = [

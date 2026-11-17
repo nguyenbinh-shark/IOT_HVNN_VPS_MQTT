@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { Droplets, Power, ShieldCheck, Thermometer, Waves } from "lucide-react";
+import { Droplets, Power, RotateCcw, ShieldCheck, Thermometer, Waves, Maximize2 } from "lucide-react";
 import type { ControlMode, SelectedSensor, SystemConfig, TelemetrySample } from "../types";
 import { formatPotName, formatRowName } from "../types";
 import { useThemeLanguage } from "../context/ThemeLanguageContext";
@@ -11,9 +11,11 @@ interface HydraulicSchematicProps {
   busy: boolean;
   onTogglePump: () => void;
   onToggleRow: (action: "start" | "stop", row: 1 | 2 | 3) => void;
+  onResetWater?: (row?: number) => void;
   onChangeControlMode: (nextMode: ControlMode) => void;
   onToggleTank?: () => void;
   onSelectSensor: (sensor: SelectedSensor) => void;
+  onOpenChart?: (metric: "soil" | "climate" | "water" | "pump") => void;
   history?: TelemetrySample[];
 }
 
@@ -216,9 +218,11 @@ export default function HydraulicSchematic({
   busy,
   onTogglePump,
   onToggleRow,
+  onResetWater,
   onChangeControlMode,
   onToggleTank,
   onSelectSensor,
+  onOpenChart,
   history,
 }: HydraulicSchematicProps) {
   const { theme, t } = useThemeLanguage();
@@ -378,37 +382,45 @@ export default function HydraulicSchematic({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs tabular-nums">
         {/* Card 1: Bơm & Bồn nước */}
         <div
-          className={`rounded-xl border p-2.5 sm:p-3 flex flex-col justify-between transition-colors ${
+          onClick={() => onOpenChart?.("pump")}
+          className={`rounded-xl border p-2.5 sm:p-3 flex flex-col justify-between transition-colors cursor-pointer group ${
             pumpOn
               ? "bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 shadow-xs"
               : anyValveOpen
                 ? "bg-sky-50/60 dark:bg-sky-950/40 border-sky-300 dark:border-sky-800 shadow-xs"
-                : "bg-slate-50 dark:bg-slate-800/80 border-slate-200/90 dark:border-slate-700"
+                : "bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100/70 dark:hover:bg-slate-800 border-slate-200/90 dark:border-slate-700"
           }`}
+          title="Bấm để xem phân tích biểu đồ chu kỳ bơm & thiết bị chi tiết"
         >
           <div className="flex items-center justify-between gap-1.5 mb-1">
-            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">
               <Power className={`w-3.5 h-3.5 ${pumpOn ? "text-emerald-600 animate-pulse" : "text-slate-400"}`} />
               {t("pumpAndTank")}
             </span>
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                tankOk === null
-                  ? "bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
-                  : tankOk
-                    ? "bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200"
-                    : "bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-200"
-              }`}
-            >
-              <ShieldCheck className="w-3 h-3" />
-              {tankOk === null ? t("tankWaiting") : tankOk ? t("tankOk") : t("tankEmpty")}
-            </span>
+            <div className="flex items-center gap-1">
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  tankOk === null
+                    ? "bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                    : tankOk
+                      ? "bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200"
+                      : "bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-200"
+                }`}
+              >
+                <ShieldCheck className="w-3 h-3" />
+                {tankOk === null ? t("tankWaiting") : tankOk ? t("tankOk") : t("tankEmpty")}
+              </span>
+              <Maximize2 className="w-3.5 h-3.5 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors" />
+            </div>
           </div>
 
           <div className="flex items-center justify-between my-0.5">
             <button
               type="button"
-              onClick={onTogglePump}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePump();
+              }}
               disabled={busy}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-black transition-all cursor-pointer shadow-xs disabled:opacity-60 ${
                 pumpOn
@@ -448,7 +460,7 @@ export default function HydraulicSchematic({
 
         {/* Card 2: Không khí (SHT31) */}
         <div
-          onClick={() => onSelectSensor({ kind: "sht31" })}
+          onClick={() => (onOpenChart ? onOpenChart("climate") : onSelectSensor({ kind: "sht31" }))}
           className="rounded-xl bg-slate-50 dark:bg-slate-800/80 hover:bg-sky-50/50 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700 p-2.5 sm:p-3 flex flex-col justify-between transition-colors cursor-pointer group"
           title="Bấm để xem phân tích biểu đồ không khí chi tiết"
         >
@@ -457,15 +469,18 @@ export default function HydraulicSchematic({
               <Thermometer className="w-3.5 h-3.5 text-amber-500" />
               {t("airSht31")}
             </span>
-            <span
-              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
-                sample?.vpd_kpa && sample.vpd_kpa >= config.vpdHot
-                  ? "bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200"
-                  : "bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/60 dark:border-sky-800"
-              }`}
-            >
-              {t("airBadgeVpd")} {sample?.vpd_kpa != null ? `${sample.vpd_kpa.toFixed(2)} kPa` : "—"}
-            </span>
+            <div className="flex items-center gap-1">
+              <span
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                  sample?.vpd_kpa && sample.vpd_kpa >= config.vpdHot
+                    ? "bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200"
+                    : "bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-sky-200/60 dark:border-sky-800"
+                }`}
+              >
+                {t("airBadgeVpd")} {sample?.vpd_kpa != null ? `${sample.vpd_kpa.toFixed(2)} kPa` : "—"}
+              </span>
+              <Maximize2 className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors" />
+            </div>
           </div>
 
           <div className="flex items-baseline justify-between my-0.5 font-black text-xs">
@@ -501,7 +516,7 @@ export default function HydraulicSchematic({
 
         {/* Card 3: Độ ẩm đất TB */}
         <div
-          onClick={() => onSelectSensor({ kind: "soil", row: 2, pot: 1, index: 0 })}
+          onClick={() => (onOpenChart ? onOpenChart("soil") : onSelectSensor({ kind: "soil", row: 2, pot: 1, index: 0 }))}
           className="rounded-xl bg-slate-50 dark:bg-slate-800/80 hover:bg-emerald-50/50 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700 p-2.5 sm:p-3 flex flex-col justify-between transition-colors cursor-pointer group"
           title="Bấm để xem phân tích biểu đồ độ ẩm đất chi tiết"
         >
@@ -510,9 +525,12 @@ export default function HydraulicSchematic({
               <Droplets className="w-3.5 h-3.5 text-emerald-500" />
               {t("soilAvg")}
             </span>
-            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
-              {t("threshold")} &lt;{config.low[0]}%
-            </span>
+            <div className="flex items-center gap-1">
+              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-200/70 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                {t("threshold")} &lt;{config.low[0]}%
+              </span>
+              <Maximize2 className="w-3.5 h-3.5 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors" />
+            </div>
           </div>
 
           <div className="flex items-baseline justify-between my-0.5 font-black text-xs">
@@ -551,20 +569,44 @@ export default function HydraulicSchematic({
         </div>
 
         {/* Card 4: Tổng nước hôm nay */}
-        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/90 dark:border-slate-700 p-2.5 sm:p-3 flex flex-col justify-between transition-colors">
+        <div
+          onClick={() => onOpenChart?.("water")}
+          className="rounded-xl bg-slate-50 dark:bg-slate-800/80 hover:bg-sky-50/50 dark:hover:bg-slate-800 border border-slate-200/90 dark:border-slate-700 p-2.5 sm:p-3 flex flex-col justify-between transition-colors cursor-pointer group"
+          title="Bấm để xem phân tích biểu đồ nước tưới chi tiết"
+        >
           <div className="flex items-center justify-between gap-1.5 mb-1">
-            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5 group-hover:text-sky-600 dark:group-hover:text-sky-400">
               <Waves className="w-3.5 h-3.5 text-sky-600" />
               {t("totalWater")}
             </span>
-            <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-              A:{rows[0].daily_l.toFixed(1)} • B:{rows[1].daily_l.toFixed(1)} • C:{rows[2].daily_l.toFixed(1)}
-            </span>
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                A:{rows[0].daily_l.toFixed(1)} • B:{rows[1].daily_l.toFixed(1)} • C:{rows[2].daily_l.toFixed(1)}
+              </span>
+              <Maximize2 className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors" />
+            </div>
           </div>
 
-          <div className="flex items-baseline justify-between my-0.5 font-black text-xs">
+          <div className="flex items-center justify-between my-0.5 font-black text-xs">
             <span className="text-sky-800 dark:text-sky-300 text-sm font-extrabold">{totalL.toFixed(2)} Lít</span>
-            <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">{t("today")}</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">{t("today")}</span>
+              {canControl && onResetWater && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onResetWater(0);
+                  }}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 transition-colors"
+                  title="Đặt lại (Reset) lượng nước cả 3 hàng về 0 Lít"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  Đặt lại
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Ba hàng dùng chung thang đo để so sánh lượng nước tích lũy. */}
@@ -592,7 +634,7 @@ export default function HydraulicSchematic({
 
       {/* Sơ đồ SVG: Bể nước (trên) + Máy bơm (dưới) bên trái */}
       <div className="w-full rounded-xl bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2 sm:p-3 transition-colors">
-        <svg data-hydraulic="true" viewBox="0 0 748 362" className="w-full h-auto select-none" role="img" aria-label="Sơ đồ thủy lực 3 hàng cà chua">
+        <svg data-hydraulic="true" viewBox="0 0 610 362" className="w-full h-auto select-none" role="img" aria-label="Sơ đồ thủy lực 3 hàng cà chua">
           <defs>
             <clipPath id="tomato-tank-clip">
               <rect x="31" y="25" width="74" height="90" rx="6" />
@@ -615,19 +657,19 @@ export default function HydraulicSchematic({
           >
             <title>Bấm để xem chi tiết cảm biến SHT31</title>
             <rect
-              x="442"
-              y="8"
-              width="290"
-              height="38"
+              x="315"
+              y="6"
+              width="280"
+              height="36"
               rx="8"
               fill="#fffbeb"
               stroke="#f59e0b"
               strokeWidth="1.4"
               className="group-hover:stroke-amber-600 transition-colors"
             />
-            <text textAnchor="middle" className="fill-amber-900 text-[10px] font-bold tabular-nums">
-              <tspan x="587" y="23">Không khí: {sample?.temp_c != null ? `${sample.temp_c.toFixed(1)}°C` : "—"} · Độ ẩm {sample?.rh_pct != null ? `${sample.rh_pct.toFixed(0)}%` : "—"}</tspan>
-              <tspan x="587" y="37">Bốc hơi (VPD): {sample?.vpd_kpa != null ? `${sample.vpd_kpa.toFixed(2)} kPa` : "—"}</tspan>
+            <text textAnchor="middle" className="fill-amber-900 text-[9.5px] font-bold tabular-nums">
+              <tspan x="455" y="20">Không khí: {sample?.temp_c != null ? `${sample.temp_c.toFixed(1)}°C` : "—"} · Độ ẩm {sample?.rh_pct != null ? `${sample.rh_pct.toFixed(0)}%` : "—"}</tspan>
+              <tspan x="455" y="34">Bốc hơi (VPD): {sample?.vpd_kpa != null ? `${sample.vpd_kpa.toFixed(2)} kPa` : "—"}</tspan>
             </text>
           </g>
 
@@ -986,24 +1028,18 @@ export default function HydraulicSchematic({
 
             return (
               <g key={spec.id}>
-                {/* Ống PE16 từ sau van -> cảm biến lưu lượng -> 4 chậu + nút bịt cuối ống */}
+                {/* Ống PE16 chạy thẳng từ sau van qua cả 4 chậu + nút bịt cuối ống */}
                 <PipeRun
-                  d={`M 226 ${y} L 243 ${y}`}
-                  width={7.5}
-                  pressurized={active && pumpOn}
-                  flowing={isFlowing}
-                />
-                <PipeRun
-                  d={`M 329 ${y} L 714 ${y}`}
+                  d={`M 226 ${y} L 575 ${y}`}
                   width={7.5}
                   pressurized={active && pumpOn}
                   flowing={isFlowing}
                 />
                 {/* Nút bịt cuối ống PE16 */}
-                <rect x="712" y={y - 5} width="8" height="10" rx="2.5" fill="#334155" />
+                <rect x="573" y={y - 5} width="8" height="10" rx="2.5" fill="#334155" />
 
                 {/* Nhãn Hàng */}
-                <text x="358" y={y - 16} className="fill-slate-700 dark:fill-slate-100 text-[11px] font-bold">
+                <text x="285" y={y - 20} className="fill-slate-700 dark:fill-slate-100 text-[11px] font-bold">
                   {spec.title}
                 </text>
 
@@ -1177,99 +1213,36 @@ export default function HydraulicSchematic({
                   </text>
                 </g>
 
-                {/* CẢM BIẾN LƯU LƯỢNG YF-S201 (bấm để xem chi tiết) */}
+                {/* Thẻ thể tích nước tích lũy của Hàng (đặt gọn gàng ngay dưới Van, bấm để reset) */}
                 <g
-                  onClick={() => onSelectSensor({ kind: "flow", row: spec.id })}
-                  className="cursor-pointer group outline-none"
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`Xem thông tin cảm biến lưu lượng ${formatRowName(spec.id)}`}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onSelectSensor({ kind: "flow", row: spec.id });
-                    }
-                  }}
+                  className={canControl && onResetWater ? "cursor-pointer group" : ""}
+                  onClick={() => canControl && onResetWater && onResetWater(spec.id)}
                 >
-                  <title>
-                    {`YF-S201 ${formatRowName(spec.id)}: ${rowData.daily_l.toFixed(2)} L — bấm để xem chi tiết`}
-                  </title>
-
-                  <rect x="243" y={y - 6.5} width="8" height="13" rx="1.5" fill="#334155" />
-                  <rect x="321" y={y - 6.5} width="8" height="13" rx="1.5" fill="#334155" />
-                  <line x1="246" y1={y - 5.5} x2="246" y2={y + 5.5} stroke="#64748b" strokeWidth="1" />
-                  <line x1="326" y1={y - 5.5} x2="326" y2={y + 5.5} stroke="#64748b" strokeWidth="1" />
-
+                  <title>Bấm để đặt lại (reset) lượng nước {spec.title} về 0 L</title>
                   <rect
-                    x="250"
-                    y={y - 9}
+                    x="156"
+                    y={y + 16}
                     width="72"
-                    height="18"
-                    rx="3"
-                    fill="#1e293b"
-                    stroke={isFlowing ? "#0ea5e9" : "#475569"}
-                    strokeWidth="1.4"
-                  />
-
-                  <rect x="276" y={y - 16} width="26" height="7" rx="1.5" fill="#0f172a" stroke="#475569" strokeWidth="0.9" />
-                  <line x1="284" y1={y - 21} x2="284" y2={y - 16} stroke="#ef4444" strokeWidth="1.6" />
-                  <line x1="289" y1={y - 21} x2="289" y2={y - 16} stroke="#eab308" strokeWidth="1.6" />
-                  <line x1="294" y1={y - 21} x2="294" y2={y - 16} stroke="#64748b" strokeWidth="1.6" />
-                  <circle
-                    cx="298"
-                    cy={y - 12.5}
-                    r="2"
-                    fill={isFlowing ? "#38bdf8" : "#475569"}
-                    className={isFlowing ? "animate-coil-pulse" : ""}
-                  />
-
-                  <circle
-                    cx="266"
-                    cy={y}
-                    r="11.5"
-                    fill="#0f172a"
-                    stroke={isFlowing ? "#0ea5e9" : "#64748b"}
-                    strokeWidth="1.4"
-                  />
-                  <circle cx="266" cy={y} r="9" fill={isFlowing ? "#e0f2fe" : "#f1f5f9"} />
-
-                  {/* Cánh tuabin dịch tâm về (0, 0) tại (266, y) để xoay chuẩn 60fps */}
-                  <g transform={`translate(266, ${y})`}>
-                    <g className={isFlowing ? "animate-rotor-fast" : ""}>
-                      <line x1="0" y1="-7.5" x2="0" y2="7.5" stroke={isFlowing ? "#0284c7" : "#64748b"} strokeWidth="2" strokeLinecap="round" />
-                      <line x1="-6.5" y1="-3.75" x2="6.5" y2="3.75" stroke={isFlowing ? "#0284c7" : "#64748b"} strokeWidth="2" strokeLinecap="round" />
-                      <line x1="-6.5" y1="3.75" x2="6.5" y2="-3.75" stroke={isFlowing ? "#0284c7" : "#64748b"} strokeWidth="2" strokeLinecap="round" />
-                      <circle cx="0" cy="0" r="2.6" fill={isFlowing ? "#0369a1" : "#475569"} />
-                    </g>
-                  </g>
-
-                  <text x="299" y={y + 3} textAnchor="middle" className="fill-sky-200 text-[8.5px] font-bold tabular-nums">
-                    {isFlowing && rowData.flow_lpm != null ? `${rowData.flow_lpm.toFixed(1)}L/m` : "YF →"}
-                  </text>
-
-                  <rect
-                    x="254"
-                    y={y + 18}
-                    width="64"
                     height="16"
                     rx="5"
                     fill={isFlowing ? "#e0f2fe" : "#ffffff"}
                     stroke={isFlowing ? "#0284c7" : "#cbd5e1"}
                     strokeWidth="1"
+                    className="transition-colors hover:stroke-sky-500 hover:fill-sky-50"
                   />
                   <text
-                    x="286"
-                    y={y + 29}
+                    x="192"
+                    y={y + 27.5}
                     textAnchor="middle"
-                    className={`text-[9.5px] font-extrabold tabular-nums ${isFlowing ? "fill-sky-900" : "fill-slate-700"}`}
+                    className={`text-[9px] font-extrabold tabular-nums select-none ${isFlowing ? "fill-sky-900" : "fill-slate-700"}`}
                   >
-                    {rowData.daily_l.toFixed(2)} L
+                    {rowData.daily_l.toFixed(2)} L ↺
                   </text>
                 </g>
 
-                {/* 4 Chậu cà chua (đầu nhỏ giọt + giọt nước rơi + cây cà chua + que cảm biến độ ẩm) */}
+                {/* 4 Chậu cà chua (kéo gần lại van: x bắt đầu từ 285) */}
                 {[0, 1, 2, 3].map((potIdx) => {
-                  const cx = 388 + potIdx * 96;
+                  const cx = 285 + potIdx * 88;
                   const sIdx = spec.soilIdx[potIdx];
                   const moisture = sIdx >= 0 ? soil[sIdx] : null;
                   const hasSensor = spec.sensors[potIdx];
@@ -1277,12 +1250,44 @@ export default function HydraulicSchematic({
                   const soilColor = isFlowing ? "#475569" : isMoist ? "#6b4c35" : "#a68563";
 
                   const potCode = formatPotName(spec.id, (potIdx + 1) as 1 | 2 | 3 | 4);
+                  const potRateLph = config.potDripRateLph?.[potCode] ?? 2;
                   return (
                     <g key={potIdx}>
                       {/* Dây nhỏ giọt & khởi thủy từ ống PE16 thả vào mép trái chậu */}
                       <PipeRun d={`M ${cx - 14} ${y} L ${cx - 14} ${y + 15}`} width={4.2} pressurized={active && pumpOn} flowing={isFlowing} />
                       <rect x={cx - 16.5} y={y - 2} width="5" height="5" rx="1.5" fill="#334155" />
                       <rect x={cx - 16.5} y={y + 13} width="5" height="3.5" rx="1" fill="#334155" />
+
+                      {/* NÚT CHỈNH LƯU LƯỢNG RÕ RÀNG (Interactive Pill có icon bút chì ✎) */}
+                      <g
+                        onClick={() => onSelectSensor({ kind: "drip", row: spec.id, pot: (potIdx + 1) as 1 | 2 | 3 | 4, potCode })}
+                        className="cursor-pointer group outline-none"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Bấm để chỉnh lưu lượng đầu nhỏ giọt chậu ${potCode}`}
+                      >
+                        <title>{`Đầu giọt Chậu ${potCode}: ${potRateLph} L/h — BẤM ĐỂ CHỈNH SỬA`}</title>
+                        {/* Viền bóng sáng khi hover */}
+                        <rect
+                          x={cx - 39}
+                          y={y - 17}
+                          width="38"
+                          height="14"
+                          rx="4"
+                          fill="#ffffff"
+                          stroke={isFlowing ? "#0284c7" : "#059669"}
+                          strokeWidth="1.2"
+                          className="group-hover:fill-emerald-50 group-hover:stroke-emerald-600 transition-all drop-shadow-xs"
+                        />
+                        <text
+                          x={cx - 20}
+                          y={y - 7}
+                          textAnchor="middle"
+                          className="fill-emerald-800 text-[8px] font-black tabular-nums pointer-events-none group-hover:fill-emerald-900"
+                        >
+                          {potRateLph}L/h ✎
+                        </text>
+                      </g>
 
                       {/* Giọt nước rơi mượt khi nhánh đang có dòng chảy */}
                       {isFlowing && (

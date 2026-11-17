@@ -10,6 +10,7 @@ import os
 import ssl
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 import paho.mqtt.client as mqtt
@@ -17,7 +18,7 @@ from dotenv import load_dotenv
 from sqlalchemy import desc
 
 from bridge import data_queue
-from db import Alert, Device, EventLog, History, SensorData, SessionLocal, TelemetryLog
+from db import Alert, Command, Device, EventLog, History, SensorData, SessionLocal, TelemetryLog, User
 
 load_dotenv()
 
@@ -34,6 +35,9 @@ TOPIC_TOMATO_STATUS = "tomato_sys/+/status"
 
 TOPIC_COMMAND_FMT = "iot/devices/{}/command"
 TOPIC_CONFIG_FMT = "iot/devices/{}/config"
+
+
+BASE_DIR = Path(__file__).resolve().parent
 
 
 def _make_client(client_id: str):
@@ -53,6 +57,13 @@ class MQTTHandler:
         tls_env = os.getenv("MQTT_USE_TLS", "").strip().lower()
         self.use_tls = (tls_env == "true") or (tls_env == "" and self.port == 8883)
 
+        self.offsets_file = BASE_DIR / "water_offsets.json"
+        self.water_offsets = self._load_water_offsets()
+
+        # Giới hạn tần suất xử lý telemetry từ thiết bị (tránh bão tin nhắn khi vi điều khiển gặp sự cố lặp)
+        self.telemetry_throttle_sec = float(os.getenv("TELEMETRY_THROTTLE_SEC", "4.8"))
+        self.last_telemetry_time: dict[str, datetime] = {}
+
         unique_id = uuid.uuid4().hex[:6]
         self.client_id = f"tomato_vps_backend_{unique_id}"
         self.client = _make_client(self.client_id)
@@ -61,6 +72,36 @@ class MQTTHandler:
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
         self.client.on_disconnect = self.on_disconnect
+
+    def _load_water_offsets(self) -> dict:
+        try:
+            if self.offsets_file.exists():
+                with open(self.offsets_file, "r", encoding="utf-8") as f:
+                    return json.load(f)
+        except Exception as e:
+            logger.warning("Không thể đọc file %s: %s", self.offsets_file, e)
+        return {}
+
+    def _save_water_offsets(self):
+        try:
+            with open(self.offsets_file, "w", encoding="utf-8") as f:
+                json.dump(self.water_offsets, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.error("Không thể ghi file %s: %s", self.offsets_file, e)
+
+    def set_water_offset(self, device_id: str, row: Optional[int], current_raw_map: dict):
+        if device_id not in self.water_offsets:
+            self.water_offsets[device_id] = {}
+        target_rows = [row] if (row is not None and row > 0) else [1, 2, 3]
+        for r in target_rows:
+            raw_val = current_raw_map.get(r, current_raw_map.get(str(r), 0.0))
+            self.water_offsets[device_id][str(r)] = round(float(raw_val or 0.0), 3)
+        self._save_water_offsets()
+        logger.info("Đã cập nhật water_offset cho %s (row=%s): %s", device_id, row, self.water_offsets.get(device_id))
+
+    def get_water_offset(self, device_id: str, row: int) -> float:
+        dev_map = self.water_offsets.get(device_id, {})
+        return float(dev_map.get(str(row), 0.0))
 
     def is_configured(self) -> bool:
         return bool(self.broker) and "your-cluster" not in self.broker
@@ -172,7 +213,12 @@ class MQTTHandler:
         status_norm = "online" if status_val in ("online", "1", "true", "connected") else "offline"
         db = SessionLocal()
         try:
-            dev = self._ensure_device(db, device_id)
+            if status_norm == "offline":
+                dev = db.get(Device, device_id)
+                if not dev:
+                    return
+            else:
+                dev = self._ensure_device(db, device_id)
             dev.status = status_norm
             dev.last_seen_at = datetime.now(timezone.utc)
             db.add(
@@ -225,13 +271,47 @@ class MQTTHandler:
 
     def handle_telemetry(self, device_id: str, data: dict):
         now_dt = datetime.now(timezone.utc)
+
+        # Rate-limiting: chỉ cho phép xử lý telemetry tối đa 1 gói / telemetry_throttle_sec giây cho mỗi thiết bị
+        if self.telemetry_throttle_sec > 0:
+            last_t = self.last_telemetry_time.get(device_id)
+            if last_t and (now_dt - last_t).total_seconds() < self.telemetry_throttle_sec:
+                return
+            self.last_telemetry_time[device_id] = now_dt
+
         now_iso = now_dt.isoformat()
         soil = data.get("soil_pct") if isinstance(data.get("soil_pct"), list) else [None, None, None, None]
-        rows = data.get("rows") if isinstance(data.get("rows"), list) else [
+        raw_rows = data.get("rows") if isinstance(data.get("rows"), list) else [
             {"id": 1, "valve": False, "daily_l": 0.0},
             {"id": 2, "valve": False, "daily_l": 0.0},
             {"id": 3, "valve": False, "daily_l": 0.0},
         ]
+
+        # Áp dụng offset bù trừ lượng nước khi người dùng bấm reset trên Webapp
+        dev_offsets = self.water_offsets.get(device_id, {})
+        has_changed_offset = False
+        rows = []
+        for r in raw_rows:
+            if isinstance(r, dict):
+                rid = r.get("id")
+                raw_daily_l = float(r.get("daily_l") or 0.0)
+                offset = float(dev_offsets.get(str(rid), 0.0))
+                # Nếu vi điều khiển bị restart hoặc tự reset về 0 (raw_daily_l < offset)
+                if raw_daily_l < offset:
+                    offset = 0.0
+                    dev_offsets[str(rid)] = 0.0
+                    has_changed_offset = True
+
+                disp_daily_l = max(0.0, round(raw_daily_l - offset, 2))
+                r_clean = dict(r)
+                r_clean["raw_daily_l"] = raw_daily_l
+                r_clean["daily_l"] = disp_daily_l
+                rows.append(r_clean)
+            else:
+                rows.append(r)
+
+        if has_changed_offset:
+            self._save_water_offsets()
         temp_c = data.get("temp_c", data.get("temperature"))
         rh_pct = data.get("rh_pct", data.get("humidity"))
         vpd_kpa = data.get("vpd_kpa")
@@ -373,6 +453,49 @@ class MQTTHandler:
             dev.status = "online"
             dev.last_seen_at = now_dt
 
+            # Check if manual event or pump event, match with recent command to know who triggered it
+            performer_name = None
+            action_map = {
+                "manual_start": "start",
+                "manual_stop": "stop",
+                "pump_on": "pump_on",
+                "pump_off": "pump_off",
+                "estop": "estop",
+                "reset_water": "reset_water",
+            }
+            if ev_type in action_map:
+                target_act = action_map[ev_type]
+                try:
+                    recent_cmds = (
+                        db.query(Command, User.name, User.email)
+                        .outerjoin(User, Command.performer_id == User.id)
+                        .filter(Command.device_id == device_id, Command.performer_id.isnot(None))
+                        .order_by(desc(Command.created_at))
+                        .limit(20)
+                        .all()
+                    )
+                    for cmd_obj, u_name, u_email in recent_cmds:
+                        if (cmd_obj.action or "").strip().lower() == target_act:
+                            if row_id is not None and isinstance(row_id, int) and row_id > 0:
+                                try:
+                                    pj = json.loads(cmd_obj.params_json or "{}")
+                                    if pj.get("row") and int(pj.get("row")) != int(row_id):
+                                        continue
+                                except Exception:
+                                    pass
+                            performer_name = u_name or u_email
+                            break
+                except Exception as exc_cmd:
+                    logger.warning("Error matching command performer: %s", exc_cmd)
+
+            if performer_name:
+                if detail is None:
+                    detail = {"performer_name": performer_name}
+                elif isinstance(detail, dict):
+                    detail["performer_name"] = performer_name
+                elif isinstance(detail, str):
+                    detail = {"reason": detail, "performer_name": performer_name}
+
             ev = EventLog(
                 device_id=device_id,
                 row=int(row_id) if isinstance(row_id, int) else None,
@@ -426,6 +549,7 @@ class MQTTHandler:
                             "type": ev_type,
                             "liters": liters,
                             "reason": reason_str,
+                            "performer_name": performer_name,
                         },
                         "cf_payload": cf_payload,
                         "timestamp": now_iso,

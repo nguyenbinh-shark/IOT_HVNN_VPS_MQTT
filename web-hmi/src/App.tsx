@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  BookOpen,
   AlertOctagon,
   AlertTriangle,
   CheckCircle2,
@@ -8,6 +9,7 @@ import {
   ClipboardList,
   Clock,
   Languages,
+  Lock,
   LogIn,
   LogOut,
   MapPin,
@@ -33,6 +35,7 @@ import type {
   DeviceInfo,
   DeviceStatus,
   IrrigationEvent,
+  MqttMessageLog,
   SelectedSensor,
   SystemConfig,
   TabId,
@@ -62,10 +65,12 @@ import OverviewTab from "./components/OverviewTab";
 import LogsTab from "./components/LogsTab";
 import ConfigTab from "./components/ConfigTab";
 import { ConfirmActionModal, ConnectBackendModal, CsvExportModal, QuickSummaryModal, SensorInfoModal } from "./components/Modals";
+import DetailedChartModal, { ChartMetric } from "./components/DetailedChartModal";
 import { readRememberedTab, usePagePosition } from "./utils/usePagePosition";
 import { WeatherGlyph } from "./components/WeatherForecastCard";
 
 const IS_VPS_HOSTED = typeof __VPS_HOSTED__ !== "undefined" && __VPS_HOSTED__;
+const GuideTab = lazy(() => import("./components/GuideTab"));
 
 const STORAGE_KEYS = {
   mode: "TOMATO_UI_MODE",
@@ -118,16 +123,27 @@ export default function App() {
   const [liveLatest, setLiveLatest] = useState<TelemetrySample | null>(null);
   const [liveHistory, setLiveHistory] = useState<TelemetrySample[]>([]);
   const [liveEvents, setLiveEvents] = useState<IrrigationEvent[]>([]);
+  const [liveMqttMessages, setLiveMqttMessages] = useState<MqttMessageLog[]>([]);
   const [liveAlerts, setLiveAlerts] = useState<AlertItem[]>([]);
   const [clearedAlertIds, setClearedAlertIds] = useState<Set<string | number>>(() => new Set());
   const [localClearedAtMs, setLocalClearedAtMs] = useState<number>(0);
   const [liveCommands, setLiveCommands] = useState<CommandRecord[]>([]);
+  const [liveUserHistory, setLiveUserHistory] = useState<{ id: string | number; performer_name?: string | null; event_type: string; description: string; timestamp: string }[]>([]);
 
   // State cho Demo tại chỗ
   const [demoHistory, setDemoHistory] = useState<TelemetrySample[]>(() => createDemoHistory());
   const [demoEvents, setDemoEvents] = useState<IrrigationEvent[]>(() => createDemoEvents());
   const [demoAlerts, setDemoAlerts] = useState<AlertItem[]>(() => createDemoAlerts());
   const [demoCommands, setDemoCommands] = useState<CommandRecord[]>([]);
+  const [demoUserHistory, setDemoUserHistory] = useState<{ id: string | number; performer_name?: string | null; event_type: string; description: string; timestamp: string }[]>([
+    {
+      id: 1,
+      performer_name: "Admin",
+      event_type: "USER_LOGIN",
+      description: "Tài khoản admin@farm.vn đăng nhập hệ thống",
+      timestamp: new Date().toISOString(),
+    },
+  ]);
 
   const [config, setConfig] = useState<SystemConfig>(DEFAULT_CONFIG);
   const [confirmControl, setConfirmControl] = useState<boolean>(() => {
@@ -164,6 +180,17 @@ export default function App() {
 
   // Khoảng thời gian vắng mặt (ms) kể từ lần truy cập / tương tác trước
   const [absenceDurationText, setAbsenceDurationText] = useState<string | null>(null);
+  const lastActiveTimestampRef = useRef<number>(
+    (() => {
+      try {
+        const s = localStorage.getItem(STORAGE_KEYS.lastActiveTime);
+        const ms = s ? parseInt(s, 10) : NaN;
+        return Number.isFinite(ms) ? ms : Date.now();
+      } catch {
+        return Date.now();
+      }
+    })()
+  );
 
   // Chỉ tự động mở bảng tóm tắt khi người dùng vắng mặt từ 1 giờ trở lên (1h, 3h, 1 ngày, 2 ngày...)
   // Hoàn toàn không tự động mở khi vừa làm mới trang (F5) hoặc vừa truy cập cách đây ít phút!
@@ -218,12 +245,19 @@ export default function App() {
     }
   }, []);
   const [selectedSensor, setSelectedSensor] = useState<SelectedSensor | null>(null);
+  const [chartModalOpen, setChartModalOpen] = useState(false);
+  const [chartModalMetric, setChartModalMetric] = useState<ChartMetric>("soil");
+
+  const handleOpenChart = (metric: ChartMetric = "soil") => {
+    setChartModalMetric(metric);
+    setChartModalOpen(true);
+  };
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [authError, setAuthError] = useState("");
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     action: CommandAction;
-    row?: 1 | 2 | 3;
+    row?: number;
     title: string;
     description: string;
     danger?: boolean;
@@ -343,7 +377,7 @@ export default function App() {
   const refreshLive = useCallback(async () => {
     if (mode !== "live") return;
     try {
-      const [devRes, latRes, hisRes, evtRes, alertRes, cmdRes, cfgRes] = await Promise.all([
+      const [devRes, latRes, hisRes, evtRes, alertRes, cmdRes, cfgRes, mqttRes, histRes] = await Promise.all([
         api.getDevices().catch(() => null),
         api.getLatest(deviceId).catch(() => null),
         api.getHistory(deviceId, 120).catch(() => null),
@@ -351,6 +385,10 @@ export default function App() {
         api.getAlerts(deviceId, 30).catch(() => null),
         api.getCommands(deviceId, 30).catch(() => null),
         api.getConfig(deviceId).catch(() => null),
+        auth?.token && normalizeRole(auth.role) === "admin"
+          ? api.getMqttMessages(deviceId, 50).catch(() => null)
+          : Promise.resolve(null),
+        api.getUserHistory(30).catch(() => null),
       ]);
 
       if (devRes && devRes.length > 0) {
@@ -377,14 +415,16 @@ export default function App() {
       }
       if (hisRes) setLiveHistory(hisRes);
       if (evtRes) setLiveEvents(evtRes);
+      setLiveMqttMessages(mqttRes ?? []);
       if (alertRes) setLiveAlerts(alertRes);
       if (cmdRes) setLiveCommands(cmdRes);
+      if (histRes) setLiveUserHistory(histRes);
       if (cfgRes) setConfig((prev) => ({ ...DEFAULT_CONFIG, ...prev, ...cfgRes }));
       setErrorMsg("");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Không kết nối được tới Backend");
     }
-  }, [api, deviceId, mode]);
+  }, [api, auth?.role, auth?.token, deviceId, mode]);
 
   useEffect(() => {
     if (mode !== "live") {
@@ -500,10 +540,17 @@ export default function App() {
         const base = (last.control_mode ?? "manual") === "auto" ? evaluateDemoAuto(last, blockedRow2) : last;
         if (!base.pump_on && (last.control_mode ?? "manual") !== "auto") return prev;
 
-        const nextRows = base.rows.map((r) => {
+        const nextRows = base.rows.map((r, idx) => {
           if (!r.valve || !base.pump_on) return { ...r, flow_lpm: 0 };
           if (r.id === 2 && blockedRow2) return { ...r, flow_lpm: 0 };
-          return { ...r, daily_l: Number((r.daily_l + 0.12).toFixed(2)), flow_lpm: 1.8 };
+          const rowLetter = idx === 0 ? "A" : idx === 1 ? "B" : "C";
+          const potRates = config.potDripRateLph ?? DEFAULT_CONFIG.potDripRateLph;
+          // Tổng lưu lượng của 4 chậu trên hàng này (Lít/giờ)
+          const totalRowLph = [1, 2, 3, 4].reduce((sum, p) => sum + (potRates[`${rowLetter}-${p}`] ?? 2), 0);
+          const flowRateLpm = Number((totalRowLph / 60).toFixed(2));
+          // Cứ mỗi 2.5s tích lũy thêm: totalRowLph (Lít/giờ) * (2.5 giây / 3600 giây)
+          const addedL = (totalRowLph * 2.5) / 3600;
+          return { ...r, daily_l: Number((r.daily_l + addedL).toFixed(2)), flow_lpm: flowRateLpm };
         }) as TelemetrySample["rows"];
 
         const nextSoil = [...base.soil_pct] as TelemetrySample["soil_pct"];
@@ -550,9 +597,42 @@ export default function App() {
   const activeEvents = mode === "demo" ? demoEvents : liveEvents;
   const activeAlerts = mode === "demo" ? demoAlerts : visibleLiveAlerts;
   const activeCommands = mode === "demo" ? demoCommands : liveCommands;
+
+  // Đếm số lượt tưới xảy ra trong khoảng thời gian người dùng vắng mặt
+  const absenceWateringCount = useMemo(() => {
+    const sinceMs = lastActiveTimestampRef.current;
+    return activeEvents.filter((e) => {
+      const isStart = e.type === "auto_start" || e.type === "manual_start";
+      if (!isStart) return false;
+      const hasTz = /[zZ]|[+-]\d{2}:\d{2}$/.test(e.recorded_at);
+      const eventMs = Date.parse(hasTz ? e.recorded_at : `${e.recorded_at}Z`) || 0;
+      return eventMs >= sinceMs;
+    }).length;
+  }, [activeEvents]);
+
+  // Đếm số lượt tưới trong ngày hôm nay (từ 00:00:00 hôm nay)
+  const todayWateringCount = useMemo(() => {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const startMs = startOfToday.getTime();
+    return activeEvents.filter((e) => {
+      const isStart = e.type === "auto_start" || e.type === "manual_start";
+      if (!isStart) return false;
+      const hasTz = /[zZ]|[+-]\d{2}:\d{2}$/.test(e.recorded_at);
+      const eventMs = Date.parse(hasTz ? e.recorded_at : `${e.recorded_at}Z`) || 0;
+      return eventMs >= startMs;
+    }).length;
+  }, [activeEvents]);
   const effectiveRole: UserRole = mode === "demo" ? demoRole : auth?.token ? normalizeRole(auth.role) : "guest";
   const canControl = effectiveRole === "admin" || effectiveRole === "user";
   const canConfigStm32 = effectiveRole === "admin";
+  const isGuest = effectiveRole === "guest";
+
+  useEffect(() => {
+    if (isGuest && (tab === "logs" || tab === "config")) {
+      setTab("overview");
+    }
+  }, [isGuest, tab]);
 
   const guardControlPermission = (): boolean => {
     if (canControl) return true;
@@ -564,7 +644,7 @@ export default function App() {
     return false;
   };
 
-  const executeCommand = async (action: CommandAction, row?: 1 | 2 | 3, targetMode?: ControlMode) => {
+  const executeCommand = async (action: CommandAction, row?: number, targetMode?: ControlMode) => {
     if (!guardControlPermission()) return;
     if (mode === "demo") {
       const nowIso = new Date().toISOString();
@@ -575,6 +655,15 @@ export default function App() {
       setDemoHistory((prev) => {
         const last = prev[prev.length - 1];
         if (!last) return prev;
+        if (action === "reset_water") {
+          const resetRows = last.rows.map((r) => {
+            if (!row || row === 0 || r.id === row) {
+              return { ...r, daily_l: 0.0 };
+            }
+            return r;
+          }) as TelemetrySample["rows"];
+          return [...prev.slice(-47), { ...last, recorded_at: nowIso, rows: resetRows }];
+        }
         if (action === "set_mode" && targetMode) {
           if (targetMode === "manual") {
             const stoppedAutoRows = last.rows.map((r) =>
@@ -614,10 +703,15 @@ export default function App() {
               ? false
               : last.pump_on && anyOpen;
 
-        const nextRows = toggledRows.map((r) => ({
-          ...r,
-          flow_lpm: r.valve && nextPumpOn ? 1.8 : 0,
-        })) as TelemetrySample["rows"];
+        const nextRows = toggledRows.map((r, idx) => {
+          const rowLetter = idx === 0 ? "A" : idx === 1 ? "B" : "C";
+          const potRates = config.potDripRateLph ?? DEFAULT_CONFIG.potDripRateLph;
+          const totalRowLph = [1, 2, 3, 4].reduce((sum, p) => sum + (potRates[`${rowLetter}-${p}`] ?? 2), 0);
+          return {
+            ...r,
+            flow_lpm: r.valve && nextPumpOn ? Number((totalRowLph / 60).toFixed(2)) : 0,
+          };
+        }) as TelemetrySample["rows"];
 
         const next: TelemetrySample = {
           ...last,
@@ -649,13 +743,16 @@ export default function App() {
                     ? "fault_cleared"
                     : action === "sync_rtc"
                       ? "sync_rtc"
-                      : action === "set_mode"
-                        ? targetMode === "auto"
-                          ? "mode_auto"
-                          : "mode_manual"
-                        : "manual_stop",
-          liters: null,
-          reason: action === "estop" ? "Dừng khẩn cấp qua Webapp (Demo)" : undefined,
+                      : action === "reset_water"
+                        ? "reset_water"
+                        : action === "set_mode"
+                          ? targetMode === "auto"
+                            ? "mode_auto"
+                            : "mode_manual"
+                          : "manual_stop",
+          liters: action === "reset_water" ? 0 : null,
+          reason: action === "estop" ? "Dừng khẩn cấp qua Webapp (Demo)" : action === "reset_water" ? "Đặt lại lượng nước (Demo)" : undefined,
+          performer_name: auth?.username || (demoRole === "admin" ? "Admin Demo" : "Operator Demo"),
         },
         ...prev,
       ]);
@@ -667,6 +764,7 @@ export default function App() {
           row: row ?? null,
           status: "acked",
           created_at: nowIso,
+          performer_name: auth?.username || (demoRole === "admin" ? "Admin Demo" : "Operator Demo"),
         },
         ...prev.slice(0, 19),
       ]);
@@ -676,6 +774,8 @@ export default function App() {
             ? "[Demo] Đã bật chế độ AUTO — hệ thống tự đóng/mở van & bơm theo độ ẩm/VPD."
             : "[Demo] Đã chuyển sang chế độ THỦ CÔNG — mở van trước rồi bấm Bơm."
         );
+      } else if (action === "reset_water") {
+        setNotice(`[Demo] Đã đặt lại lượng nước ${row ? formatRowName(row) : "tất cả 3 hàng"} về 0 Lít.`);
       } else if (action === "pump_on" && !hasOpenValve) {
         setNotice("[Demo] Hãy mở ít nhất 1 van trước khi bật bơm.");
       } else if (action === "pump_on") {
@@ -712,18 +812,32 @@ export default function App() {
           return next;
         });
       }
+      if (action === "reset_water") {
+        setLiveLatest((prev) => {
+          if (!prev) return prev;
+          const resetRows = prev.rows.map((r) => {
+            if (!row || row === 0 || r.id === row) {
+              return { ...r, daily_l: 0.0 };
+            }
+            return r;
+          }) as TelemetrySample["rows"];
+          return { ...prev, rows: resetRows };
+        });
+      }
       setNotice(
-        action === "set_mode" && targetMode
-          ? targetMode === "auto"
-            ? "Đã gửi lệnh chuyển sang chế độ AUTO (STM32 tự động van & bơm)."
-            : "Đã gửi lệnh chuyển sang chế độ THỦ CÔNG (mở van trước → bấm bật bơm)."
-          : action === "start" && row
-            ? activeSample?.pump_on
-              ? `Đã gửi lệnh MỞ VAN ${formatRowName(row)} tới Backend → MQTT STM32.`
-              : `Đã gửi lệnh MỞ VAN ${formatRowName(row)}. Bấm Bơm (Bơm & Phao bồn / biểu tượng Bơm) để bật bơm nước.`
-            : action === "sync_rtc"
-              ? "Đã gửi lệnh đồng bộ giờ DS3231 tới Backend → MQTT STM32."
-              : `Đã gửi lệnh ${action.toUpperCase()}${row ? ` (${formatRowName(row)})` : ""} tới Backend → MQTT STM32.`
+        action === "reset_water"
+          ? `Đã gửi lệnh đặt lại (reset) lượng nước ${row ? formatRowName(row) : "tất cả 3 hàng"} về 0 Lít.`
+          : action === "set_mode" && targetMode
+            ? targetMode === "auto"
+              ? "Đã gửi lệnh chuyển sang chế độ AUTO (STM32 tự động van & bơm)."
+              : "Đã gửi lệnh chuyển sang chế độ THỦ CÔNG (mở van trước → bấm bật bơm)."
+            : action === "start" && row
+              ? activeSample?.pump_on
+                ? `Đã gửi lệnh MỞ VAN ${formatRowName(row)} tới Backend → MQTT STM32.`
+                : `Đã gửi lệnh MỞ VAN ${formatRowName(row)}. Bấm Bơm (Bơm & Phao bồn / biểu tượng Bơm) để bật bơm nước.`
+              : action === "sync_rtc"
+                ? "Đã gửi lệnh đồng bộ giờ DS3231 tới Backend → MQTT STM32."
+                : `Đã gửi lệnh ${action.toUpperCase()}${row ? ` (${formatRowName(row)})` : ""} tới Backend → MQTT STM32.`
       );
       setTimeout(refreshLive, 450);
       setTimeout(refreshLive, 1500);
@@ -836,6 +950,23 @@ export default function App() {
     });
   };
 
+  const handleResetWaterPrompt = (targetRow?: number) => {
+    if (!guardControlPermission()) return;
+    const rowName = targetRow && targetRow >= 1 && targetRow <= 3 ? `Hàng ${targetRow === 1 ? "A" : targetRow === 2 ? "B" : "C"}` : "tất cả 3 hàng (A, B, C)";
+    if (!confirmControl) {
+      executeCommand("reset_water", targetRow);
+      return;
+    }
+    setConfirmState({
+      open: true,
+      action: "reset_water",
+      row: targetRow,
+      danger: true,
+      title: `Đặt lại lượng nước (${rowName})`,
+      description: `Bạn có chắc chắn muốn đặt lại (reset) bộ đếm lượng nước của ${rowName} về 0.00 Lít không?\n\nSố lít nước tích lũy hôm nay sẽ được tính lại từ đầu.`,
+    });
+  };
+
   const handleSaveConfig = async () => {
     if (!canConfigStm32) {
       if (mode === "live" && !auth?.token) {
@@ -917,11 +1048,17 @@ export default function App() {
     setNotice("Đã đăng xuất khỏi phiên điều khiển Backend.");
   };
 
-  const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
-    { id: "overview", label: t("tabOverview"), icon: <Activity className="w-4 h-4" /> },
-    { id: "logs", label: t("tabLogs"), icon: <ClipboardList className="w-4 h-4" /> },
-    { id: "config", label: t("tabConfig"), icon: <Sliders className="w-4 h-4" /> },
-  ];
+  const navItems = useMemo(() => {
+    const items: { id: TabId; label: string; icon: React.ReactNode }[] = [
+      { id: "overview", label: t("tabOverview"), icon: <Activity className="w-4 h-4" /> },
+    ];
+    if (!isGuest) {
+      items.push({ id: "logs", label: t("tabLogs"), icon: <ClipboardList className="w-4 h-4" /> });
+      items.push({ id: "config", label: t("tabConfig"), icon: <Sliders className="w-4 h-4" /> });
+    }
+    items.push({ id: "guide", label: t("tabGuide"), icon: <BookOpen className="w-4 h-4" /> });
+    return items;
+  }, [isGuest, t]);
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-[#f5f7f4] dark:bg-slate-950 text-slate-800 dark:text-slate-100 transition-colors">
@@ -942,6 +1079,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => setTab(item.id)}
+              aria-current={tab === item.id ? "page" : undefined}
               className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
                 tab === item.id ? "bg-emerald-700/80 text-white" : "text-emerald-100/70 hover:bg-emerald-900/60 hover:text-white"
               }`}
@@ -1307,9 +1445,11 @@ export default function App() {
               onUseGpsWeather={handleUseGpsWeather}
               onSyncRtc={() => executeCommand("sync_rtc")}
               onRowAction={handleRowPrompt}
+              onResetWater={handleResetWaterPrompt}
               onTogglePump={handleTogglePump}
               onChangeControlMode={handleChangeControlMode}
               onSelectSensor={setSelectedSensor}
+              onOpenChart={handleOpenChart}
               onExportCsv={() => setCsvModalOpen(true)}
               onDemoDrySoil={() => {
                 setDemoHistory((prev) => {
@@ -1388,20 +1528,25 @@ export default function App() {
             />
           )}
 
-          {tab === "logs" && (
+          {tab === "logs" && !isGuest && (
             <LogsTab
               events={activeEvents}
+              mqttMessages={mode === "live" && effectiveRole === "admin" ? liveMqttMessages : []}
+              showMqttMessages={mode === "live" && effectiveRole === "admin"}
               alerts={activeAlerts}
               commands={activeCommands}
+              userHistory={mode === "live" ? liveUserHistory : demoUserHistory}
               canControl={canControl}
               busy={busy}
               onClearFault={() => executeCommand("clear_fault")}
             />
           )}
 
-          {tab === "config" && (
+          {tab === "config" && !isGuest && (
             <ConfigTab
+              api={api}
               config={config}
+              sample={activeSample}
               confirmControl={confirmControl}
               rtcTime={activeSample?.rtc_time ?? null}
               canControl={canControl}
@@ -1426,10 +1571,25 @@ export default function App() {
               deviceId={deviceId}
               deviceStatus={deviceStatus}
               deviceName={devices.find((device) => device.id === deviceId)?.name ?? deviceId}
+              devices={devices}
+              onSelectDevice={(id) => {
+                userPickedDeviceRef.current = true;
+                setDeviceId(id);
+              }}
               onSaveDeviceName={async (name) => {
                 const updated = await api.updateDeviceName(deviceId, name);
                 setDevices((current) => current.map((device) => device.id === updated.id ? { ...device, name: updated.name } : device));
                 setNotice(`Đã lưu tên thiết bị: ${updated.name}`);
+              }}
+              onUpdateDeviceName={async (targetId, name) => {
+                const updated = await api.updateDeviceName(targetId, name);
+                setDevices((current) => current.map((device) => device.id === updated.id ? { ...device, name: updated.name } : device));
+                setNotice(`Đã đổi tên thiết bị: ${updated.name}`);
+              }}
+              onDeleteDevice={async (targetId) => {
+                await api.deleteDevice(targetId);
+                setDevices((current) => current.filter((device) => device.id !== targetId));
+                setNotice(`Đã xóa thiết bị ID: ${targetId}`);
               }}
               onChangeConfirmControl={setConfirmControl}
               onChange={setConfig}
@@ -1444,6 +1604,33 @@ export default function App() {
               apiUrl={apiUrl}
             />
           )}
+
+          {tab === "guide" && (
+            <Suspense fallback={<p role="status" className="p-5 text-sm text-slate-500">{t("tabGuide")}…</p>}>
+              <GuideTab />
+            </Suspense>
+          )}
+
+          {(tab === "logs" || tab === "config") && isGuest && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 flex items-center justify-center text-amber-600 dark:text-amber-400 mx-auto">
+                <Lock className="w-6 h-6" />
+              </div>
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
+                Chỉ dành cho tài khoản Vận hành &amp; Quản trị
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Tài khoản Khách (Guest) chỉ có quyền xem Màn hình giám sát. Vui lòng đăng nhập tài khoản có quyền để xem trang này.
+              </p>
+              <button
+                type="button"
+                onClick={() => setTab("overview")}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
+              >
+                Về màn hình giám sát
+              </button>
+            </div>
+          )}
         </main>
       </div>
 
@@ -1456,7 +1643,8 @@ export default function App() {
         alerts={activeAlerts}
         config={config}
         absenceText={absenceDurationText}
-        wateringCount={activeEvents.filter((e) => e.type === "auto_start" || e.type === "manual_start" || e.type === "target_volume").length}
+        wateringCount={absenceWateringCount}
+        todayWateringCount={todayWateringCount}
         onClose={() => {
           setSummaryOpen(false);
           try {
@@ -1470,7 +1658,25 @@ export default function App() {
         sample={activeSample}
         config={config}
         onClose={() => setSelectedSensor(null)}
-        onOpenConfig={() => setTab("config")}
+        onOpenChart={handleOpenChart}
+        onOpenConfig={!isGuest ? () => setTab("config") : undefined}
+        onUpdatePotRate={(potCode, rateLph) => {
+          setConfig((prev) => {
+            const nextRates = { ...(prev.potDripRateLph ?? DEFAULT_CONFIG.potDripRateLph), [potCode]: rateLph };
+            return { ...prev, potDripRateLph: nextRates };
+          });
+          setNotice(`Đã cập nhật lưu lượng đầu giọt Chậu ${potCode}: ${rateLph} L/h.`);
+        }}
+      />
+
+      <DetailedChartModal
+        open={chartModalOpen}
+        onClose={() => setChartModalOpen(false)}
+        initialMetric={chartModalMetric}
+        samples={activeHistory}
+        config={config}
+        deviceId={deviceId}
+        api={api}
       />
 
       <ConnectBackendModal
@@ -1522,21 +1728,25 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pl-6">
-                  <button
-                    type="button"
-                    onClick={() => setTab("logs")}
-                    className="text-rose-700 hover:underline font-semibold"
-                  >
-                    {activeAlerts.length > 1 ? `Xem tất cả (${activeAlerts.length}) trong Nhật ký` : "Xem Nhật ký"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!canControl || busy}
-                    onClick={() => executeCommand("clear_fault")}
-                    className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold disabled:opacity-40"
-                  >
-                    Xóa lỗi trên STM32
-                  </button>
+                  {!isGuest ? (
+                    <button
+                      type="button"
+                      onClick={() => setTab("logs")}
+                      className="text-rose-700 hover:underline font-semibold"
+                    >
+                      {activeAlerts.length > 1 ? `Xem tất cả (${activeAlerts.length}) trong Nhật ký` : "Xem Nhật ký"}
+                    </button>
+                  ) : <div />}
+                  {canControl && (
+                    <button
+                      type="button"
+                      disabled={!canControl || busy}
+                      onClick={() => executeCommand("clear_fault")}
+                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold disabled:opacity-40"
+                    >
+                      Xóa lỗi trên STM32
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -1602,7 +1812,7 @@ export default function App() {
         title={confirmState.title}
         description={confirmState.description}
         danger={confirmState.danger}
-        allowSkipConfirm={confirmState.action !== "estop"}
+        allowSkipConfirm={confirmState.action !== "estop" && confirmState.action !== "reset_water"}
         onCancel={() => setConfirmState((s) => ({ ...s, open: false }))}
         onConfirm={(dontAskAgain) => {
           const { action, row } = confirmState;

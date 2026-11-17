@@ -6,6 +6,7 @@ import type {
   ControlMode,
   DeviceInfo,
   IrrigationEvent,
+  MqttMessageLog,
   RowMode,
   RowTelemetry,
   SystemConfig,
@@ -109,6 +110,9 @@ export class BackendApi {
     const headers = new Headers(init?.headers);
     if (this.token && !headers.has("Authorization")) {
       headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    if (init?.body && typeof init.body === "string" && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
     }
 
     const res = await fetch(`${base}/${path.replace(/^\/+/, "")}`, {
@@ -214,6 +218,13 @@ export class BackendApi {
     });
   }
 
+  /** DELETE /devices/{id} -> Xóa thiết bị và toàn bộ bản ghi liên quan */
+  async deleteDevice(deviceId: string): Promise<{ message: string; deleted_id: string }> {
+    return this.request<{ message: string; deleted_id: string }>(`devices/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+    });
+  }
+
   /** GET /devices/{id}/latest -> bản tin mới nhất + trạng thái thiết bị */
   async getLatest(deviceId: string): Promise<{ status: string; mqtt_connected?: boolean; telemetry: TelemetrySample | null }> {
     const data = await this.request<{
@@ -229,10 +240,13 @@ export class BackendApi {
     };
   }
 
-  /** GET /devices/{id}/history?limit=120 -> chuỗi dữ liệu vẽ biểu đồ */
-  async getHistory(deviceId: string, limit = 120): Promise<TelemetrySample[]> {
+  /** GET /devices/{id}/history?limit=120&hours=1 -> chuỗi dữ liệu vẽ biểu đồ */
+  async getHistory(deviceId: string, limit = 120, hours?: number): Promise<TelemetrySample[]> {
+    const params = new URLSearchParams();
+    if (limit) params.set("limit", String(limit));
+    if (hours && hours > 0) params.set("hours", String(hours));
     const data = await this.request<{ samples?: Record<string, unknown>[] } | Record<string, unknown>[]>(
-      `devices/${encodeURIComponent(deviceId)}/history?limit=${limit}`
+      `devices/${encodeURIComponent(deviceId)}/history?${params.toString()}`
     );
     const list = Array.isArray(data) ? data : data.samples ?? [];
     return list.map((item) => normalizeTelemetry(item, deviceId));
@@ -246,12 +260,28 @@ export class BackendApi {
     return Array.isArray(data) ? data : data.events ?? [];
   }
 
+  /** Admin-only raw messages received from the selected device. */
+  async getMqttMessages(deviceId: string, limit = 50): Promise<MqttMessageLog[]> {
+    const data = await this.request<{ messages: MqttMessageLog[] }>(
+      `devices/${encodeURIComponent(deviceId)}/mqtt-messages?limit=${limit}`
+    );
+    return data.messages ?? [];
+  }
+
   /** GET /alerts?device_id=... -> danh sách cảnh báo sự cố */
   async getAlerts(deviceId: string, limit = 30): Promise<AlertItem[]> {
     const data = await this.request<{ alerts?: AlertItem[] } | AlertItem[]>(
       `alerts?device_id=${encodeURIComponent(deviceId)}&limit=${limit}`
     );
     return Array.isArray(data) ? data : data.alerts ?? [];
+  }
+
+  /** GET /history -> lịch sử đăng nhập, tạo tài khoản và thao tác hệ thống */
+  async getUserHistory(limit = 50): Promise<{ id: string | number; performer_name?: string | null; event_type: string; description: string; timestamp: string }[]> {
+    const data = await this.request<{ id: string | number; performer_name?: string | null; event_type: string; description: string; timestamp: string }[]>(
+      `history?limit=${limit}`
+    );
+    return Array.isArray(data) ? data : [];
   }
 
   /** GET /commands?device_id=... -> lịch sử lệnh điều khiển từ xa */
@@ -278,7 +308,7 @@ export class BackendApi {
   async sendCommand(
     deviceId: string,
     action: CommandAction,
-    row?: 1 | 2 | 3,
+    row?: number,
     mode?: ControlMode
   ): Promise<{ status?: string }> {
     return this.request<{ status?: string }>("commands", {
@@ -309,6 +339,45 @@ export class BackendApi {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ device_id: deviceId, config }),
     });
+  }
+
+  /** GET /backups -> danh sách file sao lưu CSV */
+  async getBackups(): Promise<{
+    filename: string;
+    size_bytes: number;
+    size_formatted: string;
+    modified_at: string;
+    download_url: string;
+  }[]> {
+    return this.request("backups?t=" + Date.now(), { cache: "no-store" });
+  }
+
+  /** POST /backups/generate_today -> tạo file sao lưu cho ngày hôm nay */
+  async generateTodayBackup(): Promise<{
+    status: string;
+    date: string;
+    files_created: { filename: string; device_id: string; date: string; records_count: number; file_size: number }[];
+    google_drive_copied: string[];
+    exports_dir: string;
+  }> {
+    return this.request("backups/generate_today", {
+      method: "POST",
+    });
+  }
+
+  /** Tải file sao lưu CSV */
+  async downloadBackupBlob(filename: string): Promise<Blob> {
+    const cleanBase = this.baseUrl.replace(/\/+$/, "");
+    const url = `${cleanBase}/backups/${encodeURIComponent(filename)}?v=${Date.now()}`;
+    const headers: Record<string, string> = {};
+    if (this.token) {
+      headers["Authorization"] = `Bearer ${this.token}`;
+    }
+    const res = await fetch(url, { headers, cache: "no-store" });
+    if (!res.ok) {
+      throw new Error(`Không tải được file CSV (HTTP ${res.status}).`);
+    }
+    return res.blob();
   }
 }
 

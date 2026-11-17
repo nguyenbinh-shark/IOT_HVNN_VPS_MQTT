@@ -1,15 +1,17 @@
 import React, { useMemo, useState } from "react";
+import { Maximize2 } from "lucide-react";
 import type { SystemConfig, TelemetrySample } from "../types";
+
+export type SensorChartMetric = "soil" | "climate" | "water";
 
 interface SensorChartProps {
   samples: TelemetrySample[];
   config: SystemConfig;
+  onExpand?: (metric: SensorChartMetric) => void;
 }
 
-type ChartMetric = "soil" | "climate" | "water";
-
-export default function SensorChart({ samples, config }: SensorChartProps) {
-  const [metric, setMetric] = useState<ChartMetric>("soil");
+export default function SensorChart({ samples, config, onExpand }: SensorChartProps) {
+  const [metric, setMetric] = useState<SensorChartMetric>("soil");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const points = useMemo(() => {
@@ -69,30 +71,46 @@ export default function SensorChart({ samples, config }: SensorChartProps) {
   const gridTicks = metric === "water" ? [0, maxY * 0.25, maxY * 0.5, maxY * 0.75, maxY] : [0, 25, 50, 75, 100];
 
   return (
-    <div className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs">
+    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 shadow-xs transition-colors">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
         <div>
-          <h2 className="text-sm font-bold text-slate-800">Biểu đồ diễn biến cảm biến &amp; nước tưới</h2>
-          <p className="text-xs text-slate-500">Di chuột lên biểu đồ để xem giá trị chi tiết tại từng mốc thời gian</p>
+          <h2 className="text-sm font-bold text-slate-800 dark:text-slate-100">Biểu đồ diễn biến cảm biến &amp; nước tưới</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Di chuột lên biểu đồ để xem giá trị chi tiết tại từng mốc thời gian</p>
         </div>
 
-        <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
-          {[
-            { id: "soil" as const, label: "Độ ẩm đất (%)" },
-            { id: "climate" as const, label: "Không khí & Bốc hơi" },
-            { id: "water" as const, label: "Nước theo hàng (L)" },
-          ].map((tab) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 text-xs font-semibold">
+            {[
+              { id: "soil" as const, label: "Độ ẩm đất (%)" },
+              { id: "climate" as const, label: "Không khí & Bốc hơi" },
+              { id: "water" as const, label: "Nước theo hàng (L)" },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setMetric(tab.id)}
+                className={`px-3 py-1.5 rounded-lg transition-colors ${
+                  metric === tab.id
+                    ? "bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-400 shadow-xs font-bold"
+                    : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {onExpand && (
             <button
-              key={tab.id}
               type="button"
-              onClick={() => setMetric(tab.id)}
-              className={`px-3 py-1.5 rounded-lg transition-colors ${
-                metric === tab.id ? "bg-white text-emerald-800 shadow-xs" : "text-slate-600 hover:text-slate-900"
-              }`}
+              onClick={() => onExpand(metric)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-800 text-xs font-bold transition-all shadow-xs"
+              title="Phóng to biểu đồ xem toàn màn hình và đầy đủ tất cả thông số"
             >
-              {tab.label}
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>Phóng to chi tiết</span>
             </button>
-          ))}
+          )}
         </div>
       </div>
 

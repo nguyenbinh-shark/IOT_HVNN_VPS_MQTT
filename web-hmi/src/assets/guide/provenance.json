@@ -1,0 +1,167 @@
+[
+  {
+    "asset": "overview.webp",
+    "source": "01_overview_schematic.png",
+    "source_sha256": "b2c46e585fac0e640475843016fe6ae38b253baabb5238cd4bf443e0eba16fc1",
+    "crop": [
+      240,
+      0,
+      1920,
+      1035
+    ]
+  },
+  {
+    "asset": "monitor.webp",
+    "source": "01_overview_schematic.png",
+    "source_sha256": "b2c46e585fac0e640475843016fe6ae38b253baabb5238cd4bf443e0eba16fc1",
+    "crop": [
+      480,
+      90,
+      1680,
+      1015
+    ]
+  },
+  {
+    "asset": "manual.webp",
+    "source": "03_active_watering_flow.png",
+    "source_sha256": "f5790753356f5b897484d4ae2d10ad361fcd323d606fe61fa4a88f4abdfdf6bb",
+    "crop": [
+      480,
+      20,
+      1680,
+      955
+    ]
+  },
+  {
+    "asset": "confirm.webp",
+    "source": "12_confirm_action_modal.png",
+    "source_sha256": "815ab974fb4804d726d0af98424e5b622a3209f58d207a65161698b092594aed",
+    "crop": [
+      736,
+      435,
+      1185,
+      646
+    ]
+  },
+  {
+    "asset": "auto.webp",
+    "source": "04_rows_weather_comparison.png",
+    "source_sha256": "2aa21e2a38763ed8944d1c48d9de2312ef8b75728ba59d199e7d27a6acea50a9",
+    "crop": [
+      464,
+      74,
+      1696,
+      301
+    ]
+  },
+  {
+    "asset": "settings.webp",
+    "source": "08_config_devices_and_3rows.png",
+    "source_sha256": "f13a3fd5df91af5544d9eeee66c54585ca78dbc05859d4c1559619afa43b09de",
+    "crop": [
+      480,
+      220,
+      1680,
+      655
+    ]
+  },
+  {
+    "asset": "dripper.webp",
+    "source": "02_drip_rate_modal.png",
+    "source_sha256": "82381408bb7e64d9ac1362bc9985a7be2646082ccbfad90991913575ba3e1aea",
+    "crop": [
+      736,
+      336,
+      1185,
+      744
+    ]
+  },
+  {
+    "asset": "drip-grid.webp",
+    "source": "09_config_12pots_rbac_drive.png",
+    "source_sha256": "11b73dd916332eb1a30bc0ed8ecbdedd2f704cd02a5935d64cdd8677ba8e40c4",
+    "crop": [
+      489,
+      58,
+      1672,
+      251
+    ]
+  },
+  {
+    "asset": "accounts.webp",
+    "source": "09_config_12pots_rbac_drive.png",
+    "source_sha256": "11b73dd916332eb1a30bc0ed8ecbdedd2f704cd02a5935d64cdd8677ba8e40c4",
+    "crop": [
+      489,
+      302,
+      1672,
+      489
+    ]
+  },
+  {
+    "asset": "logs.webp",
+    "source": "07_logs_events_audit.png",
+    "source_sha256": "8177471f491259024c78a14b5d31fd31c93e436295a3107cca674d30c7fd3114",
+    "crop": [
+      464,
+      78,
+      1696,
+      1080
+    ]
+  },
+  {
+    "asset": "csv.webp",
+    "source": "05_sensor_chart_and_csv_modal.png",
+    "source_sha256": "174b8a53ecbcb4b0144b59aefe145a7e87d1ba71224f6d440c929e520d582674",
+    "crop": [
+      704,
+      199,
+      1216,
+      882
+    ]
+  },
+  {
+    "asset": "weather.webp",
+    "source": "04_rows_weather_comparison.png",
+    "source_sha256": "2aa21e2a38763ed8944d1c48d9de2312ef8b75728ba59d199e7d27a6acea50a9",
+    "crop": [
+      464,
+      386,
+      1696,
+      860
+    ]
+  },
+  {
+    "asset": "summary.webp",
+    "source": "11_quick_summary_modal.png",
+    "source_sha256": "7de97986b7e8d54e74110dcdabdbec3f50cb38ba84be540673c19cc5ba418758",
+    "crop": [
+      624,
+      245,
+      1296,
+      835
+    ]
+  },
+  {
+    "asset": "fault.webp",
+    "source": "06_fault_simulation_alert.png",
+    "source_sha256": "0c0bfa2b12a35227268b0e5af2251aab2b01833b109e39d24bb22b52e51e95e6",
+    "crop": [
+      1474,
+      868,
+      1904,
+      994
+    ]
+  },
+  {
+    "asset": "comparison.webp",
+    "source": "04_rows_weather_comparison.png",
+    "source_sha256": "2aa21e2a38763ed8944d1c48d9de2312ef8b75728ba59d199e7d27a6acea50a9",
+    "crop": [
+      464,
+      880,
+      1696,
+      1075
+    ]
+  }
+]

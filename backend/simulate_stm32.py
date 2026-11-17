@@ -6,12 +6,17 @@ Cách chạy (trong thư mục backend/):
   .\.venv\Scripts\python.exe simulate_stm32.py
 Hoặc truyền broker test trực tiếp:
   .\.venv\Scripts\python.exe simulate_stm32.py --broker broker.hivemq.com --port 1883 --no-tls
+
+Mã thiết bị mô phỏng mặc định: sim_stm32_local_01.
+Chỉ đọc SIMULATOR_DEVICE_ID hoặc --device-id; không dùng DEFAULT_DEVICE_ID của trạm thật.
+Mã sim phải bắt đầu bằng sim_ để tránh dùng nhầm topic của thiết bị thật.
 """
 
 import argparse
 import json
 import math
 import os
+import re
 import ssl
 import sys
 import threading
@@ -24,6 +29,15 @@ import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
+
+DEFAULT_SIMULATOR_DEVICE_ID = "sim_stm32_local_01"
+
+
+def validate_simulator_device_id(value: str) -> str:
+    value = value.strip()
+    if not re.fullmatch(r"sim_[A-Za-z0-9_-]{1,64}", value):
+        raise ValueError("ID mo phong phai bat dau bang sim_ va chi chua chu, so, _ hoac -. Khong dung ID cua tram that.")
+    return value
 
 
 def make_mqtt_client(client_id: str) -> mqtt.Client:
@@ -40,6 +54,7 @@ def calc_vpd_kpa(temp_c: float, rh_pct: float) -> float:
 
 class VirtualSTM32:
     def __init__(self, device_id: str, broker: str, port: int, username: str, password: str, use_tls: bool, interval: float):
+        device_id = validate_simulator_device_id(device_id)
         self.device_id = device_id
         self.broker = broker
         self.port = port
@@ -202,6 +217,15 @@ class VirtualSTM32:
 
             elif action == "sync_rtc":
                 print(f"[RTC] Da dong bo dong ho DS3231 theo gio he thong: {datetime.now().strftime('%H:%M:%S')}", flush=True)
+
+            elif action == "reset_water":
+                target_r = cmd.get("row")
+                if isinstance(target_r, int) and 1 <= target_r <= 3:
+                    self.rows[target_r - 1]["daily_l"] = 0.0
+                else:
+                    for r in self.rows:
+                        r["daily_l"] = 0.0
+                self._emit_event("reset_water", target_r or 0, 0.0, {"reason": "Dat lai the tich nuoc (Reset ve 0 L)"})
 
         self.publish_telemetry()
 
@@ -469,7 +493,12 @@ class VirtualSTM32:
 
 def main():
     parser = argparse.ArgumentParser(description="Thiet bi ao gia lap STM32 + 4G MQTT")
-    parser.add_argument("--device-id", default=os.getenv("DEFAULT_DEVICE_ID", "stm32_01"))
+    parser.add_argument(
+        "--device-id",
+        type=validate_simulator_device_id,
+        default=os.getenv("SIMULATOR_DEVICE_ID", DEFAULT_SIMULATOR_DEVICE_ID),
+        help="ID rieng cua sim, bat dau bang sim_ (mac dinh: SIMULATOR_DEVICE_ID hoac sim_stm32_local_01)",
+    )
     parser.add_argument("--broker", default=os.getenv("MQTT_BROKER", "").strip())
     parser.add_argument("--port", type=int, default=int(os.getenv("MQTT_PORT", "1883")))
     parser.add_argument("--username", default=os.getenv("MQTT_USERNAME", "").strip())

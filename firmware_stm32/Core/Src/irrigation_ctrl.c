@@ -48,6 +48,7 @@ static irrigation_config_t s_config = {
     .soilWet           = { 1250, 1250, 1250, 1250 },
     .floatLowLevel     = true,
     .flowCalPulsesPerL = { 450, 450, 450 },
+    .manualFlowLpm     = { 1.8f, 1.8f, 1.8f },
     .noFlowDelaySec    = 5
 };
 
@@ -169,7 +170,7 @@ bool irrigation_set_row_valve(uint8_t row, bool open)
     }
 
     s_system.rows[row - 1].valve = open;
-    s_system.rows[row - 1].flow_lpm = (open && s_system.pump) ? 1.8f : 0.0f;
+    s_system.rows[row - 1].flow_lpm = (open && s_system.pump) ? s_config.manualFlowLpm[row - 1] : 0.0f;
 
     ec600n_log("[IRRIGATION] Row %u Valve -> %s (flow: %.1f L/min)\r\n",
                row, open ? "OPEN" : "CLOSED", s_system.rows[row - 1].flow_lpm);
@@ -209,7 +210,7 @@ bool irrigation_set_pump(bool on)
         /* Update flow for open valves */
         for (int i = 0; i < IRRIGATION_ROW_COUNT; i++) {
             if (s_system.rows[i].valve) {
-                s_system.rows[i].flow_lpm = 1.8f;
+                s_system.rows[i].flow_lpm = s_config.manualFlowLpm[i];
             }
         }
         ec600n_log("[IRRIGATION] Motor Pump (PB4) -> STARTED\r\n");
@@ -917,6 +918,28 @@ bool irrigation_handle_command(const char *json_cmd, irrigation_event_info_t *ev
             strncpy(event_out->type, "sync_rtc", sizeof(event_out->type) - 1);
             event_out->row = 0;
             strncpy(event_out->reason, "Dong bo gio tu backend", sizeof(event_out->reason) - 1);
+            event_out->has_reason = true;
+        }
+        return true;
+    }
+
+    /* 9. action: "reset_water" (Reset lưu lượng tích lũy hôm nay về 0) */
+    else if (strcmp(action, "reset_water") == 0) {
+        int target_row = 0;
+        json_parse_int(json_cmd, "row", &target_row);
+        if (target_row >= 1 && target_row <= 3) {
+            s_system.rows[target_row - 1].daily_l = 0.0f;
+        } else {
+            s_system.rows[0].daily_l = 0.0f;
+            s_system.rows[1].daily_l = 0.0f;
+            s_system.rows[2].daily_l = 0.0f;
+        }
+        if (event_out) {
+            strncpy(event_out->type, "reset_water", sizeof(event_out->type) - 1);
+            event_out->row = target_row;
+            event_out->has_liters = true;
+            event_out->liters = 0.0f;
+            strncpy(event_out->reason, "Dat lai the tich nuoc (Reset ve 0 L)", sizeof(event_out->reason) - 1);
             event_out->has_reason = true;
         }
         return true;

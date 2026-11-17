@@ -4,6 +4,7 @@ Tương thích chuẩn REST + WS của tue-minh/IoT_Backend và hệ thống tư
 """
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Optional
 
@@ -41,6 +42,7 @@ from db import (
 from mqtt import mqtt_handler
 from websocket_manager import manager
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -187,6 +189,16 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
         data={"sub": user.id, "email": user.email, "role": role_norm},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
+    # Ghi nhận lịch sử đăng nhập vào bảng History
+    db.add(
+        History(
+            performer_id=user.id,
+            event_type="USER_LOGIN",
+            description=f"Tài khoản {user.email} ({user.name}) đăng nhập hệ thống [vai trò: {role_norm}]",
+            related_id=user.id,
+        )
+    )
+    db.commit()
     return {"access_token": token, "token_type": "bearer", "username": user.name, "role": role_norm}
 
 
@@ -327,7 +339,7 @@ def get_devices(db: Session = Depends(get_db)):
 def update_device_name(
     device_id: str,
     payload: DeviceNameUpdate,
-    _admin: Annotated[User, Depends(require_admin)],
+    _user: Annotated[User, Depends(require_operator_or_admin)],
     db: Session = Depends(get_db),
 ):
     name = payload.name.strip()
@@ -337,9 +349,48 @@ def update_device_name(
     if device is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị.")
     device.name = name
+    db.add(
+        History(
+            device_id=device.id,
+            performer_id=_user.id,
+            event_type="DEVICE_RENAME",
+            description=f"{_user.name} đổi tên thiết bị '{device_id}' thành '{name}'",
+        )
+    )
     db.commit()
     db.refresh(device)
     return device
+
+
+@router.delete("/devices/{device_id}")
+def delete_device(
+    device_id: str,
+    _user: Annotated[User, Depends(require_operator_or_admin)],
+    db: Session = Depends(get_db),
+):
+    device = db.get(Device, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị.")
+
+    dev_name = device.name
+    db.query(Alert).filter(Alert.device_id == device_id).delete(synchronize_session=False)
+    db.query(EventLog).filter(EventLog.device_id == device_id).delete(synchronize_session=False)
+    db.query(TelemetryLog).filter(TelemetryLog.device_id == device_id).delete(synchronize_session=False)
+    db.query(SensorData).filter(SensorData.device_id == device_id).delete(synchronize_session=False)
+    db.query(Command).filter(Command.device_id == device_id).delete(synchronize_session=False)
+    db.query(Schedule).filter(Schedule.device_id == device_id).delete(synchronize_session=False)
+
+    db.add(
+        History(
+            device_id=None,
+            performer_id=_user.id,
+            event_type="DEVICE_DELETE",
+            description=f"{_user.name} đã xóa thiết bị '{dev_name}' (ID: {device_id})",
+        )
+    )
+    db.delete(device)
+    db.commit()
+    return {"message": f"Đã xóa thiết bị {device_id} thành công", "deleted_id": device_id}
 
 
 @router.post("/devices", response_model=DeviceSchema, status_code=status.HTTP_201_CREATED)
@@ -397,14 +448,41 @@ def get_device_latest(device_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/devices/{device_id}/history")
-def get_device_history(device_id: str, limit: int = 120, db: Session = Depends(get_db)):
-    rows = (
-        db.query(TelemetryLog)
-        .filter(TelemetryLog.device_id == device_id)
-        .order_by(desc(TelemetryLog.id))
-        .limit(min(limit, 500))
-        .all()
-    )
+def get_device_history(
+    device_id: str,
+    limit: int = 120,
+    hours: Optional[float] = None,
+    db: Session = Depends(get_db),
+):
+    q = db.query(TelemetryLog).filter(TelemetryLog.device_id == device_id)
+    target_limit = min(max(limit, 10), 500)
+
+    if hours and hours > 0:
+        cutoff_dt = datetime.now(timezone.utc) - timedelta(hours=hours)
+        q = q.filter(TelemetryLog.received_at >= cutoff_dt)
+        total_in_window = q.count()
+        if total_in_window <= target_limit:
+            rows = q.order_by(TelemetryLog.id.asc()).all()
+        else:
+            step = max(1, total_in_window // target_limit)
+            all_ids = [r[0] for r in q.with_entities(TelemetryLog.id).order_by(TelemetryLog.id.asc()).all()]
+            sampled_ids = set(all_ids[::step])
+            if all_ids:
+                sampled_ids.add(all_ids[-1])
+            rows = (
+                db.query(TelemetryLog)
+                .filter(TelemetryLog.id.in_(sampled_ids))
+                .order_by(TelemetryLog.id.asc())
+                .all()
+            )
+    else:
+        rows = (
+            q.order_by(desc(TelemetryLog.id))
+            .limit(target_limit)
+            .all()
+        )
+        rows = list(reversed(rows))
+
     samples = [
         {
             "id": r.id,
@@ -423,7 +501,7 @@ def get_device_history(device_id: str, limit: int = 120, db: Session = Depends(g
             "rssi_dbm": r.rssi_dbm,
             "rtc_time": r.rtc_time,
         }
-        for r in reversed(rows)
+        for r in rows
     ]
     return {"device_id": device_id, "samples": samples}
 
@@ -437,15 +515,94 @@ def get_device_events(device_id: str, limit: int = 50, db: Session = Depends(get
         .limit(min(limit, 200))
         .all()
     )
+
+    cmd_records = (
+        db.query(Command, User.name, User.email)
+        .outerjoin(User, Command.performer_id == User.id)
+        .filter(Command.device_id == device_id, Command.performer_id.isnot(None))
+        .order_by(desc(Command.created_at))
+        .limit(300)
+        .all()
+    )
+    parsed_cmds = []
+    for c, u_name, u_email in cmd_records:
+        r_id = None
+        if c.params_json:
+            try:
+                pj = json.loads(c.params_json)
+                r_id = pj.get("row")
+            except Exception:
+                pass
+        parsed_cmds.append(
+            {
+                "action": (c.action or "").strip().lower(),
+                "row": int(r_id) if isinstance(r_id, (int, str)) and str(r_id).isdigit() else None,
+                "created_at": c.created_at,
+                "performer_name": u_name or u_email,
+            }
+        )
+
+    action_map = {
+        "manual_start": "start",
+        "manual_stop": "stop",
+        "pump_on": "pump_on",
+        "pump_off": "pump_off",
+        "estop": "estop",
+        "reset_water": "reset_water",
+    }
+
+    def _to_naive_utc(val):
+        if val is None:
+            return None
+        if isinstance(val, str):
+            try:
+                dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+                if dt.tzinfo is not None:
+                    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+                return dt
+            except Exception:
+                return None
+        if isinstance(val, datetime):
+            if val.tzinfo is not None:
+                return val.astimezone(timezone.utc).replace(tzinfo=None)
+            return val
+        return None
+
     items = []
     for e in evs:
         reason = None
+        performer_name = None
         if e.detail_json:
             try:
                 parsed = json.loads(e.detail_json)
-                reason = parsed.get("reason") if isinstance(parsed, dict) else str(parsed)
+                if isinstance(parsed, dict):
+                    reason = parsed.get("reason")
+                    performer_name = parsed.get("performer_name")
+                else:
+                    reason = str(parsed)
             except Exception:
                 reason = e.detail_json
+
+        if not performer_name and e.type in action_map:
+            target_act = action_map[e.type]
+            e_time = _to_naive_utc(e.received_at) or _to_naive_utc(e.recorded_at)
+            best_cmd = None
+            best_diff = 999999999
+            for pc in parsed_cmds:
+                if pc["action"] == target_act:
+                    if e.row and pc["row"] and e.row != pc["row"]:
+                        continue
+                    c_time = _to_naive_utc(pc["created_at"])
+                    if e_time and c_time:
+                        diff = abs((e_time - c_time).total_seconds())
+                        if diff < best_diff and diff <= 7200:
+                            best_diff = diff
+                            best_cmd = pc
+                    elif not best_cmd:
+                        best_cmd = pc
+            if best_cmd:
+                performer_name = best_cmd["performer_name"]
+
         items.append(
             {
                 "id": e.id,
@@ -454,6 +611,7 @@ def get_device_events(device_id: str, limit: int = 50, db: Session = Depends(get
                 "type": e.type,
                 "liters": e.liters,
                 "reason": reason,
+                "performer_name": performer_name,
             }
         )
     return {"device_id": device_id, "events": items}
@@ -476,6 +634,13 @@ def get_commands(device_id: Optional[str] = None, limit: int = 50, db: Session =
     if device_id:
         q = q.filter(Command.device_id == device_id)
     cmds = q.order_by(desc(Command.created_at)).limit(min(limit, 200)).all()
+    # Lấy thông tin tên tài khoản từ performer_id
+    user_ids = {c.performer_id for c in cmds if c.performer_id}
+    users_map = {}
+    if user_ids:
+        found_users = db.query(User).filter(User.id.in_(user_ids)).all()
+        users_map = {u.id: (u.name or u.email) for u in found_users}
+
     out = []
     for c in cmds:
         row_val = None
@@ -486,11 +651,13 @@ def get_commands(device_id: Optional[str] = None, limit: int = 50, db: Session =
                     row_val = parsed.get("row")
             except Exception:
                 pass
+        performer_name = users_map.get(c.performer_id) if c.performer_id else None
         out.append(
             {
                 "id": c.id,
                 "device_id": c.device_id,
                 "performer_id": c.performer_id,
+                "performer_name": performer_name,
                 "action": c.action,
                 "row": row_val,
                 "params_json": c.params_json,
@@ -524,6 +691,69 @@ def create_command(
             rows = []
         if not any(isinstance(r, dict) and r.get("valve") for r in rows):
             raise HTTPException(status_code=400, detail="Cả 3 van đang đóng — hãy mở ít nhất 1 van trước khi bật bơm!")
+
+    if action_norm == "reset_water":
+        current_raw_map = {}
+        if latest and latest.rows_json:
+            try:
+                curr_rows = json.loads(latest.rows_json)
+                for r in curr_rows:
+                    if isinstance(r, dict):
+                        rid = r.get("id")
+                        raw_val = r.get("raw_daily_l")
+                        if raw_val is None:
+                            old_off = mqtt_handler.get_water_offset(req.device_id, rid)
+                            raw_val = float(r.get("daily_l") or 0.0) + old_off
+                        current_raw_map[rid] = float(raw_val)
+            except Exception:
+                pass
+
+        mqtt_handler.set_water_offset(req.device_id, req.row, current_raw_map)
+
+        if latest and latest.rows_json:
+            try:
+                curr_rows = json.loads(latest.rows_json)
+                for r in curr_rows:
+                    if isinstance(r, dict):
+                        if req.row is None or req.row == 0 or r.get("id") == req.row:
+                            r["daily_l"] = 0.0
+                latest.rows_json = json.dumps(curr_rows)
+
+                if mqtt_handler.loop:
+                    from bridge import data_queue
+                    mqtt_handler.loop.call_soon_threadsafe(
+                        data_queue.put_nowait,
+                        {
+                            "kind": "telemetry",
+                            "device_id": req.device_id,
+                            "data": {
+                                "rows": curr_rows,
+                                "tank_ok": latest.tank_ok,
+                                "pump_on": latest.pump_on,
+                                "control_mode": latest.control_mode,
+                                "recorded_at": latest.recorded_at,
+                            },
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        },
+                    )
+            except Exception as ex:
+                logger.warning("Lỗi cập nhật latest_telemetry sau reset_water: %s", ex)
+
+        target_name = f"Hàng {['A', 'B', 'C'][req.row - 1]}" if (req.row and 1 <= req.row <= 3) else "Tất cả 3 hàng (A, B, C)"
+        db.add(
+            EventLog(
+                device_id=req.device_id,
+                row=req.row,
+                type="reset_water",
+                liters=0.0,
+                recorded_at=datetime.now(timezone.utc).isoformat(),
+                received_at=datetime.now(timezone.utc),
+                detail_json=json.dumps({
+                    "reason": f"Đặt lại lượng nước ({target_name}) về 0.00 L",
+                    "performer_name": current_user.name,
+                }, ensure_ascii=False),
+            )
+        )
 
     payload: Dict[str, Any] = {"action": req.action}
     if req.row is not None:
@@ -569,7 +799,11 @@ def create_command(
 
 
 @router.get("/config")
-def get_config(device_id: str, db: Session = Depends(get_db)):
+def get_config(
+    device_id: str,
+    current_user: Annotated[User, Depends(require_operator_or_admin)],
+    db: Session = Depends(get_db),
+):
     dev = db.get(Device, device_id)
     parsed = None
     if dev and dev.config_json:
@@ -622,7 +856,25 @@ def get_alerts(device_id: Optional[str] = None, limit: int = 50, db: Session = D
 
 @router.get("/history")
 def get_history(limit: int = 100, db: Session = Depends(get_db)):
-    return db.query(History).order_by(desc(History.timestamp)).limit(min(limit, 200)).all()
+    rows = db.query(History).order_by(desc(History.timestamp)).limit(min(limit, 200)).all()
+    user_ids = {h.performer_id for h in rows if h.performer_id}
+    users_map = {}
+    if user_ids:
+        found_users = db.query(User).filter(User.id.in_(user_ids)).all()
+        users_map = {u.id: (u.name or u.email) for u in found_users}
+
+    return [
+        {
+            "id": h.id,
+            "device_id": h.device_id,
+            "performer_id": h.performer_id,
+            "performer_name": users_map.get(h.performer_id) if h.performer_id else None,
+            "event_type": h.event_type,
+            "description": h.description,
+            "timestamp": h.timestamp.isoformat() if h.timestamp else None,
+        }
+        for h in rows
+    ]
 
 
 @router.get("/schedules")
@@ -694,7 +946,10 @@ def export_csv(
 
 
 @router.get("/backups")
-def get_backups_list(response: Response):
+def get_backups_list(
+    response: Response,
+    current_user: Annotated[User, Depends(require_operator_or_admin)],
+):
     """Liệt kê danh sách các file CSV đã lưu trữ tự động."""
     from csv_export import list_saved_backups
     response.headers["Cache-Control"] = "no-store, max-age=0"
@@ -703,7 +958,10 @@ def get_backups_list(response: Response):
 
 
 @router.get("/backups/{filename}")
-def download_backup_file(filename: str):
+def download_backup_file(
+    filename: str,
+    current_user: Annotated[User, Depends(require_operator_or_admin)],
+):
     """Tải xuống file CSV lưu trữ tự động từ thư mục exports_csv."""
     import os
     from csv_export import EXPORTS_DIR
@@ -720,7 +978,11 @@ def download_backup_file(filename: str):
 
 
 @router.post("/backups/generate_today")
-def trigger_backup_today(response: Response, db: Session = Depends(get_db)):
+def trigger_backup_today(
+    response: Response,
+    current_user: Annotated[User, Depends(require_operator_or_admin)],
+    db: Session = Depends(get_db),
+):
     """Kích hoạt sao lưu toàn bộ dữ liệu ngày hôm nay ra CSV và đồng bộ Google Drive ngay lập tức."""
     from csv_export import perform_daily_backup
     response.headers["Cache-Control"] = "no-store, max-age=0"

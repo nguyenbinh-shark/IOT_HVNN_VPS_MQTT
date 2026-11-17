@@ -169,7 +169,7 @@ Lịch 15 phút là lịch được cài, không phải cam kết chạy đúng 
 
 - Bản Drive chỉ chứa **telemetry CSV**; chưa sao lưu tài khoản, cấu hình, lịch sử lệnh, toàn bộ cảnh báo hay toàn bộ SQLite.
 - Sửa nội dung một ID cũ sau khi đã vượt cursor không tự đồng bộ lại.
-- File trên 8 MB bị từ chối theo giới hạn chủ động của mã hiện tại; cần kế hoạch chia nhỏ trước khi tiếp tục, không tăng cursor bằng tay.
+- File trên 40 MB bị từ chối theo giới hạn chủ động của mã hiện tại (được nâng từ 8 MB lên 40 MB để phù hợp khi hệ thống ghi nhận > 100.000 bản ghi/ngày); cần kế hoạch chia nhỏ trước khi tiếp tục, không tăng cursor bằng tay.
 - Sau khi thay/phục hồi database, kiểm tra cursor và ID trước khi chạy tiếp. HTTP 409 yêu cầu đối chiếu nguồn; không tùy tiện đặt lại mốc.
 - Chỉ khi đã xác nhận đúng nguồn và thư mục đích, có thể xóa **riêng `BACKUP_CURSOR_V2`** trong Script properties để lấy lại lịch sử; không xóa token hoặc toàn bộ properties. Dữ liệu cùng ID khác nội dung sẽ bị báo lỗi để kiểm tra.
 - CSV chưa có công cụ tự động khôi phục ngược đầy đủ về SQLite. Muốn khôi phục toàn hệ thống phải có bản SQLite nhất quán và cấu hình riêng được quản lý an toàn.

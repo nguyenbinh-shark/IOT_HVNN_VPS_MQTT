@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 root = Path(sys.argv[1])
-allowed = {"MQTT_BROKER", "MQTT_PORT", "MQTT_USE_TLS", "DEFAULT_DEVICE_ID"}
+allowed = {"MQTT_BROKER", "MQTT_PORT", "MQTT_USE_TLS", "DEFAULT_DEVICE_ID", "SIMULATOR_DEVICE_ID"}
 env = {}
 path = root / ".env"
 if path.exists():
@@ -24,10 +24,12 @@ safe = []
 for proc in processes:
     raw = proc.get("CommandLine") or ""
     settings = dict(env)
-    settings.setdefault("DEFAULT_DEVICE_ID", "stm32_01")
+    # No fallback to the physical station's DEFAULT_DEVICE_ID.
+    settings.setdefault("SIMULATOR_DEVICE_ID", "sim_stm32_local_01")
+    settings["effective_simulator_device_id"] = settings["SIMULATOR_DEVICE_ID"]
     settings.setdefault("MQTT_PORT", "1883")
     settings["interval_seconds"] = 5.0
-    for flag, key in [("device-id", "DEFAULT_DEVICE_ID"), ("broker", "MQTT_BROKER"), ("port", "MQTT_PORT"), ("interval", "interval_seconds")]:
+    for flag, key in [("device-id", "effective_simulator_device_id"), ("broker", "MQTT_BROKER"), ("port", "MQTT_PORT"), ("interval", "interval_seconds")]:
         match = re.search(r"--" + flag + r"(?:=|\s+)([^\s\"']+)", raw)
         if match:
             settings[key] = match[1]

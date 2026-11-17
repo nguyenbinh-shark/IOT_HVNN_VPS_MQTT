@@ -26,7 +26,7 @@ Payload **không tùy ý đặt tên trường**. Backend/web hiện xử lý c�
 | Port | `8883` |
 | TLS | Bật, xác minh chứng chỉ máy chủ |
 | Username / Password | Chủ hệ thống cấp qua kênh riêng |
-| Device ID của sim hiện có | `stm32_hvnn_test_01` |
+| Device ID mặc định của sim Python | `sim_stm32_local_01` (`SIMULATOR_DEVICE_ID`) |
 | Ví dụ Device ID cho thiết bị thật mới | `stm32_hvnn_02` |
 | MQTT Client ID cho thiết bị thật mới | Ví dụ `a7670c_stm32_hvnn_02`, riêng biệt cho mỗi kết nối thiết bị |
 | Web để kiểm tra | https://plantwatering.dpdns.org |
@@ -35,10 +35,10 @@ Tài khoản MQTT phải có quyền publish `data`, `events`, `status` và subs
 
 ### Quy tắc Device ID
 
-- Ví dụ trong tài liệu dùng `stm32_hvnn_test_01` để khớp sim hiện có.
+- Các ví dụ topic/payload bên dưới dùng `stm32_hvnn_test_01` để mô tả giao thức tích hợp. Sim Python dùng ID riêng `sim_stm32_local_01`, đọc từ `SIMULATOR_DEVICE_ID` và không dùng `DEFAULT_DEVICE_ID` của trạm thật.
 - Khi thêm thiết bị mới, thay **đồng bộ** mã này trong topic và trường `device_id` bằng ID được cấp, ví dụ `stm32_hvnn_02`.
 - Backend hiện xác định thiết bị bằng **ID trong topic**; không đối chiếu bắt buộc với `device_id` bên trong JSON. Firmware cần gửi trùng nhau để tránh nhầm thiết bị.
-- Nếu thiết bị thật dùng chung ID với sim, chủ hệ thống phải dừng sim trước. Hai nguồn cùng ID sẽ trộn dữ liệu và cùng có thể nhận lệnh.
+- Tiền tố `sim_` dành riêng cho mô phỏng; không cấp tiền tố này cho trạm thật. Sim Python chỉ chấp nhận ID có tiền tố `sim_`, đồng thời chặn `/`, `+`, `#` để tránh dùng nhầm topic hoặc wildcard. Hai nguồn cùng ID sẽ trộn dữ liệu và cùng có thể nhận lệnh, nên mỗi sim chạy đồng thời cũng phải có ID riêng.
 - Không gửi nguyên ký hiệu `{device_id}` hoặc dấu ngoặc nhọn vào topic thực tế.
 
 ## 3. Danh sách topic

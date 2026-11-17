@@ -519,13 +519,17 @@ int main(void)
           }
         }
 
+        /* Gói telemetry ban đầu ngay khi vừa kết nối MQTT (chỉ gửi 1 lần duy nhất sau khi boot/reconnect) */
         if (!initial_telemetry_sent) {
-          initial_telemetry_sent = true;
-          last_telemetry_tick = now;
-          s_last_telemetry_sent_tick = now;
+          if (last_telemetry_tick == 0 || (now - last_telemetry_tick >= TELEMETRY_INTERVAL_MS)) {
+            initial_telemetry_sent = true;
+            last_telemetry_tick = now;
+            s_last_telemetry_sent_tick = now;
+            s_telemetry_requested = false;
 
-          ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
-          send_telemetry_publish();
+            ec600n_log("[APP] MQTT Connected! Sending initial telemetry...\r\n");
+            send_telemetry_publish();
+          }
         } else {
           /* Priority 1: Dispatch any pending command/actuator events */
           pending_event_t ev;
@@ -542,7 +546,7 @@ int main(void)
             ec600n_log("[APP] Dispatching State Change Telemetry...\r\n");
             send_telemetry_publish();
           }
-          /* Priority 3: Periodic sensor telemetry */
+          /* Priority 3: Periodic sensor telemetry (chu kỳ TELEMETRY_INTERVAL_MS) */
           else if (now - last_telemetry_tick >= TELEMETRY_INTERVAL_MS) {
             last_telemetry_tick = now;
             s_last_telemetry_sent_tick = now;
@@ -551,7 +555,12 @@ int main(void)
           }
         }
       } else {
-        initial_telemetry_sent = false;
+        /* CHÚ Ý: CHỈ reset cờ khởi tạo khi MQTT THỰC SỰ mất kết nối,
+         * TUYỆT ĐỐI KHÔNG reset khi modem chỉ tạm thời bận (!EC600N_IsReady())
+         * để tránh tạo vòng lặp phát dồn dập (runaway loop). */
+        if (!EC600N_IsMQTTConnected()) {
+          initial_telemetry_sent = false;
+        }
       }
 
       /* Heartbeat LED blink every 1 second */

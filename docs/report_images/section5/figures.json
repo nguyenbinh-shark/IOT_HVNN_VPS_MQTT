@@ -1,0 +1,982 @@
+{
+  "date": "2026-11-16",
+  "method": "HTML/CSS callouts over unchanged UI screenshots; fresh sources captured locally in Demo or an unconnected session.",
+  "figures": [
+    {
+      "id": "01",
+      "section": 1,
+      "title": "Tìm đúng khu vực trên trang web",
+      "source": "docs/report_images/section5/source/demo-overview.png",
+      "crop": [
+        0,
+        0,
+        1680,
+        520
+      ],
+      "callouts": [
+        {
+          "x": 3,
+          "y": 20,
+          "title": "Chọn khu vực",
+          "text": "Thanh bên mở Giám sát, Nhật ký, Cài đặt và Hướng dẫn."
+        },
+        {
+          "x": 20,
+          "y": 5,
+          "title": "Kiểm tra trạm",
+          "text": "Danh sách đầu trang xác định trạm đang được xem."
+        },
+        {
+          "x": 58,
+          "y": 32,
+          "title": "Đọc nội dung chính",
+          "text": "Bảng chỉ số và sơ đồ thuộc trạm, chế độ đang chọn."
+        }
+      ],
+      "sw": 3360,
+      "sh": 2100,
+      "cx": 0,
+      "cy": 0,
+      "cw": 3360,
+      "ch": 1040,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_01.png"
+    },
+    {
+      "id": "02",
+      "section": 2,
+      "title": "Đọc thanh trạng thái trước khi thao tác",
+      "source": "web-hmi/src/assets/guide/overview.webp",
+      "crop": [
+        0,
+        0,
+        1680,
+        65
+      ],
+      "callouts": [
+        {
+          "x": 12,
+          "y": 70,
+          "title": "Trạm và kết nối",
+          "text": "Kiểm tra tên trạm, trạng thái thiết bị và thông tin sóng."
+        },
+        {
+          "x": 58,
+          "y": 70,
+          "title": "Tóm tắt và làm mới",
+          "text": "Mở báo cáo nhanh hoặc lấy lại số liệu từ máy chủ."
+        },
+        {
+          "x": 92,
+          "y": 70,
+          "title": "Nút dừng toàn bộ",
+          "text": "Nút đỏ mở xác nhận gửi yêu cầu dừng qua mạng."
+        }
+      ],
+      "sw": 1680,
+      "sh": 1035,
+      "cx": 0,
+      "cy": 0,
+      "cw": 1680,
+      "ch": 65,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_02.png"
+    },
+    {
+      "id": "03",
+      "section": 3,
+      "title": "Đăng nhập để sử dụng đúng quyền",
+      "source": "docs/report_images/section5/source/login.png",
+      "callouts": [
+        {
+          "x": 4,
+          "y": 31,
+          "title": "Chọn Đăng nhập",
+          "text": "Dùng phần này khi đã có tài khoản."
+        },
+        {
+          "x": 5,
+          "y": 62,
+          "title": "Điền thông tin",
+          "text": "Nhập tên đăng nhập và mật khẩu của tài khoản."
+        },
+        {
+          "x": 99,
+          "y": 91,
+          "title": "Gửi yêu cầu đăng nhập",
+          "text": "Sau khi đăng nhập, kiểm tra lại trạm và bậc quyền."
+        }
+      ],
+      "sw": 920,
+      "sh": 830,
+      "cx": 0,
+      "cy": 0,
+      "cw": 920,
+      "ch": 830,
+      "wide": false,
+      "compact": true,
+      "narrow": false,
+      "file": "s5_03.png"
+    },
+    {
+      "id": "03b",
+      "section": 3,
+      "title": "Đăng ký mới chỉ tạo tài khoản khách",
+      "source": "docs/report_images/section5/source/register.png",
+      "extra": true,
+      "callouts": [
+        {
+          "x": 95,
+          "y": 26,
+          "title": "Chọn Đăng ký",
+          "text": "Tên hiển thị có thể nhập để dễ nhận biết."
+        },
+        {
+          "x": 5,
+          "y": 60,
+          "title": "Tên và mật khẩu",
+          "text": "Điền thông tin cho tài khoản mới."
+        },
+        {
+          "x": 99,
+          "y": 92,
+          "title": "Tạo tài khoản Guest",
+          "text": "Cần Admin cấp User nếu muốn được điều khiển tưới."
+        }
+      ],
+      "sw": 920,
+      "sh": 990,
+      "cx": 0,
+      "cy": 0,
+      "cw": 920,
+      "ch": 990,
+      "wide": false,
+      "compact": true,
+      "narrow": false,
+      "file": "s5_03b.png"
+    },
+    {
+      "id": "04",
+      "section": 4,
+      "title": "Đọc nhanh bảng tóm tắt",
+      "source": "web-hmi/src/assets/guide/summary.webp",
+      "callouts": [
+        {
+          "x": 3,
+          "y": 25,
+          "title": "Báo cáo ngắn",
+          "text": "Đọc tổng nước, tình hình đất và số lượt được ghi nhận."
+        },
+        {
+          "x": 3,
+          "y": 58,
+          "title": "Các ô trạng thái",
+          "text": "Đối chiếu bơm, bồn, không khí, đất và lượng nước."
+        },
+        {
+          "x": 96,
+          "y": 94,
+          "title": "Quay về giám sát",
+          "text": "Đóng bảng để xem sơ đồ và dữ liệu chi tiết."
+        }
+      ],
+      "sw": 672,
+      "sh": 590,
+      "cx": 0,
+      "cy": 0,
+      "cw": 672,
+      "ch": 590,
+      "wide": false,
+      "compact": true,
+      "narrow": false,
+      "file": "s5_04.png"
+    },
+    {
+      "id": "05",
+      "section": 5,
+      "title": "Nhận diện các điểm trên sơ đồ vườn",
+      "source": "web-hmi/src/assets/guide/monitor.webp",
+      "callouts": [
+        {
+          "x": 7,
+          "y": 34,
+          "title": "Bồn và bơm",
+          "text": "Xem trạng thái phao, bồn; bơm nằm ở đường cấp chung."
+        },
+        {
+          "x": 29,
+          "y": 35,
+          "title": "Van từng hàng",
+          "text": "A, B và C có van riêng ở đầu mỗi nhánh."
+        },
+        {
+          "x": 77,
+          "y": 65,
+          "title": "Cảm biến đất",
+          "text": "Chỉ B-1, B-3, C-1, C-3 có số đo đất riêng."
+        },
+        {
+          "x": 46,
+          "y": 59,
+          "title": "Đầu nhỏ giọt",
+          "text": "Bấm nhãn L/h trên chậu để xem định mức."
+        }
+      ],
+      "sw": 1200,
+      "sh": 925,
+      "cx": 0,
+      "cy": 0,
+      "cw": 1200,
+      "ch": 925,
+      "wide": false,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_05.png"
+    },
+    {
+      "id": "06",
+      "section": 6,
+      "title": "Xem rõ một cảm biến đất",
+      "source": "docs/report_images/section5/source/soil-detail.png",
+      "callouts": [
+        {
+          "x": 5,
+          "y": 12,
+          "title": "Đúng vị trí",
+          "text": "Tiêu đề cho biết cảm biến, hàng và chậu đang xem."
+        },
+        {
+          "x": 5,
+          "y": 38,
+          "title": "Số đo và ngưỡng",
+          "text": "Đọc giá trị hiện tại, trung bình hàng và ngưỡng bật/ngắt."
+        },
+        {
+          "x": 5,
+          "y": 61,
+          "title": "Mốc Khô / Ướt",
+          "text": "Hai mốc dùng quy đổi số đọc gốc sang phần trăm."
+        }
+      ],
+      "sw": 896,
+      "sh": 792,
+      "cx": 0,
+      "cy": 0,
+      "cw": 896,
+      "ch": 792,
+      "wide": false,
+      "compact": true,
+      "narrow": false,
+      "file": "s5_06.png"
+    },
+    {
+      "id": "07",
+      "section": 7,
+      "title": "Tưới thủ công: mở van trước, bật bơm sau",
+      "source": "web-hmi/src/assets/guide/manual.webp",
+      "callouts": [
+        {
+          "x": 78,
+          "y": 4,
+          "title": "1 · Chọn THỦ CÔNG",
+          "text": "Đăng nhập đúng quyền, kiểm tra trạm và nước bồn."
+        },
+        {
+          "x": 29,
+          "y": 58,
+          "title": "2 · Mở van cần tưới",
+          "text": "Ví dụ chọn van B hoặc nút Mở van ở thẻ hàng B."
+        },
+        {
+          "x": 7,
+          "y": 77,
+          "title": "3 · Yêu cầu bật bơm",
+          "text": "Sau đó đợi số liệu mới và kiểm tra nước ra thực tế."
+        }
+      ],
+      "note": "Ảnh Demo. Hình dòng nước và số lít trên web không phải phép đo dòng nước thực tế.",
+      "sw": 1200,
+      "sh": 935,
+      "cx": 0,
+      "cy": 0,
+      "cw": 1200,
+      "ch": 935,
+      "wide": false,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_07.png"
+    },
+    {
+      "id": "08",
+      "section": 8,
+      "title": "Đọc lại yêu cầu trước khi xác nhận",
+      "source": "web-hmi/src/assets/guide/confirm.webp",
+      "callouts": [
+        {
+          "x": 5,
+          "y": 14,
+          "title": "Kiểm tra hành động",
+          "text": "Đúng mở/đóng và đúng hàng trước khi gửi."
+        },
+        {
+          "x": 5,
+          "y": 42,
+          "title": "Đọc tác động",
+          "text": "Mở van không tự đồng nghĩa với bật bơm."
+        },
+        {
+          "x": 92,
+          "y": 83,
+          "title": "Xác nhận hoặc hủy",
+          "text": "Nút Xác nhận gửi yêu cầu; Hủy bỏ quay về."
+        }
+      ],
+      "sw": 449,
+      "sh": 211,
+      "cx": 0,
+      "cy": 0,
+      "cw": 449,
+      "ch": 211,
+      "wide": false,
+      "compact": true,
+      "narrow": false,
+      "file": "s5_08.png"
+    },
+    {
+      "id": "09",
+      "section": 9,
+      "title": "Đọc riêng trạng thái của A, B và C",
+      "source": "web-hmi/src/assets/guide/auto.webp",
+      "callouts": [
+        {
+          "x": 3,
+          "y": 9,
+          "title": "A · Hẹn giờ",
+          "text": "Xem lịch, mục tiêu và trạng thái của hàng đối chứng."
+        },
+        {
+          "x": 36,
+          "y": 9,
+          "title": "B · Theo đất",
+          "text": "Xem hai cảm biến, trung bình và ngưỡng thấp/cao."
+        },
+        {
+          "x": 69,
+          "y": 9,
+          "title": "C · Đất và không khí",
+          "text": "Xem ngưỡng nền cùng điều kiện bù VPD."
+        }
+      ],
+      "sw": 1232,
+      "sh": 227,
+      "cx": 0,
+      "cy": 0,
+      "cw": 1232,
+      "ch": 227,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_09.png"
+    },
+    {
+      "id": "10",
+      "section": 10,
+      "title": "So sánh lượng nước trên cùng mốc theo dõi",
+      "source": "web-hmi/src/assets/guide/comparison.webp",
+      "callouts": [
+        {
+          "x": 3,
+          "y": 48,
+          "title": "A làm mốc",
+          "text": "Đọc số lít của A trước khi xem phần trăm chênh lệch."
+        },
+        {
+          "x": 62,
+          "y": 48,
+          "title": "Đối chiếu B và C",
+          "text": "So cùng khoảng thời gian và mốc bộ đếm."
+        },
+        {
+          "x": 95,
+          "y": 10,
+          "title": "Lấy số liệu ra tệp",
+          "text": "Xuất CSV để kiểm tra và tính toán tiếp."
+        }
+      ],
+      "note": "Lượng nước được ước tính từ định mức đầu nhỏ giọt và thời gian tưới; không dùng cảm biến lưu lượng.",
+      "sw": 1232,
+      "sh": 195,
+      "cx": 0,
+      "cy": 0,
+      "cw": 1232,
+      "ch": 195,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_10.png"
+    },
+    {
+      "id": "11",
+      "section": 11,
+      "title": "Dùng biểu đồ chi tiết để đọc từng thời điểm",
+      "source": "docs/report_images/section5/source/detailed-chart.png",
+      "callouts": [
+        {
+          "x": 3,
+          "y": 12,
+          "title": "Chọn nhóm số liệu",
+          "text": "Đất, không khí, nước hoặc trạng thái bơm và van."
+        },
+        {
+          "x": 82,
+          "y": 12,
+          "title": "Chọn khoảng xem",
+          "text": "Khung thời gian lọc các mẫu đã tải vào giao diện."
+        },
+        {
+          "x": 48,
+          "y": 61,
+          "title": "Đọc trên biểu đồ",
+          "text": "Di chuột hoặc chạm để đối chiếu các đường."
+        },
+        {
+          "x": 88,
+          "y": 4,
+          "title": "Bảng số liệu / CSV",
+          "text": "Mở bảng hoặc xuất các mẫu trong cửa sổ này."
+        }
+      ],
+      "sw": 2304,
+      "sh": 1712,
+      "cx": 0,
+      "cy": 0,
+      "cw": 2304,
+      "ch": 1712,
+      "wide": false,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_11.png"
+    },
+    {
+      "id": "12",
+      "section": 12,
+      "title": "Tìm sự kiện tưới và yêu cầu đã gửi",
+      "source": "web-hmi/src/assets/guide/logs.webp",
+      "crop": [
+        0,
+        300,
+        1232,
+        650
+      ],
+      "callouts": [
+        {
+          "x": 3,
+          "y": 11,
+          "title": "Sự kiện tưới",
+          "text": "Đọc hàng, thời gian, loại sự kiện và lý do."
+        },
+        {
+          "x": 60,
+          "y": 10,
+          "title": "Lọc theo hàng",
+          "text": "Chọn tất cả hoặc riêng A, B, C."
+        },
+        {
+          "x": 96,
+          "y": 10,
+          "title": "Lịch sử lệnh",
+          "text": "Đã gửi yêu cầu chưa chứng minh bơm/van đã thực hiện."
+        }
+      ],
+      "sw": 1232,
+      "sh": 1002,
+      "cx": 0,
+      "cy": 300,
+      "cw": 1232,
+      "ch": 650,
+      "wide": false,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_12.png"
+    },
+    {
+      "id": "13",
+      "section": 13,
+      "title": "Ví dụ cảnh báo phù hợp: bồn báo cạn",
+      "source": "docs/report_images/section5/source/empty-tank.png",
+      "crop": [
+        390,
+        350,
+        235,
+        310
+      ],
+      "callouts": [
+        {
+          "x": 90,
+          "y": 42,
+          "title": "Phao báo cạn",
+          "text": "Đọc tín hiệu bồn thay vì dựa vào hình dòng nước."
+        },
+        {
+          "x": 90,
+          "y": 79,
+          "title": "Nhãn BỒN: CẠN",
+          "text": "Kiểm tra nước và phao ngoài vườn trước khi chạy lại."
+        }
+      ],
+      "note": "Tình huống bồn cạn được thử trong Demo. Hệ thống không dùng cảm biến lưu lượng để xác nhận tắc ống.",
+      "sw": 3360,
+      "sh": 2100,
+      "cx": 780,
+      "cy": 700,
+      "cw": 470,
+      "ch": 620,
+      "wide": false,
+      "compact": true,
+      "narrow": true,
+      "file": "s5_13.png"
+    },
+    {
+      "id": "14",
+      "section": 14,
+      "title": "Chỉnh đúng cột của từng phương án tưới",
+      "source": "web-hmi/src/assets/guide/settings.webp",
+      "callouts": [
+        {
+          "x": 3,
+          "y": 30,
+          "title": "Cột A",
+          "text": "Lịch tưới, cách dừng, thể tích hoặc thời lượng."
+        },
+        {
+          "x": 36,
+          "y": 30,
+          "title": "Cột B",
+          "text": "Ngưỡng thấp/cao, số lít mỗi đợt và nghỉ thấm."
+        },
+        {
+          "x": 69,
+          "y": 30,
+          "title": "Cột C",
+          "text": "Ngưỡng đất cùng các giá trị bù theo VPD."
+        },
+        {
+          "x": 97,
+          "y": 6,
+          "title": "Lưu và gửi",
+          "text": "Admin kiểm tra đơn vị rồi gửi bộ thông số."
+        }
+      ],
+      "sw": 1200,
+      "sh": 435,
+      "cx": 0,
+      "cy": 0,
+      "cw": 1200,
+      "ch": 435,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_14.png"
+    },
+    {
+      "id": "15",
+      "section": 15,
+      "title": "Hiệu chuẩn đúng cảm biến, đúng hai mốc",
+      "source": "docs/report_images/section5/source/soil-calibration.png",
+      "callouts": [
+        {
+          "x": 3,
+          "y": 30,
+          "title": "Đúng S1–S4",
+          "text": "Đối chiếu mã cảm biến với vị trí B-1, B-3, C-1, C-3."
+        },
+        {
+          "x": 27,
+          "y": 50,
+          "title": "Mốc Khô",
+          "text": "Nhập số đọc gốc ứng với mốc khô đã xác định."
+        },
+        {
+          "x": 52,
+          "y": 66,
+          "title": "Mốc Ướt",
+          "text": "Nhập mốc ướt và kiểm tra thứ tự hai mốc."
+        },
+        {
+          "x": 3,
+          "y": 15,
+          "title": "Lưu mốc ADC",
+          "text": "Cần quyền Admin để gửi các giá trị hiệu chuẩn."
+        }
+      ],
+      "sw": 2364,
+      "sh": 894,
+      "cx": 0,
+      "cy": 0,
+      "cw": 2364,
+      "ch": 894,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_15.png"
+    },
+    {
+      "id": "15b",
+      "section": 15,
+      "title": "Nhập định mức cho đủ 12 đầu nhỏ giọt",
+      "source": "web-hmi/src/assets/guide/drip-grid.webp",
+      "extra": true,
+      "callouts": [
+        {
+          "x": 3,
+          "y": 45,
+          "title": "Đúng mã chậu",
+          "text": "Các ô A-1 đến C-4 được chia thành ba hàng."
+        },
+        {
+          "x": 52,
+          "y": 75,
+          "title": "Nhập lít/giờ",
+          "text": "Dùng giá trị đã đong và quy đổi theo thời gian."
+        },
+        {
+          "x": 96,
+          "y": 38,
+          "title": "Đọc tổng cả hàng",
+          "text": "Tổng bốn đầu dùng để ước tính nước tưới."
+        }
+      ],
+      "note": "Ví dụ: 100 mL trong 180 giây tương đương 2 L/giờ. Đây là định mức, không phải cảm biến lưu lượng.",
+      "sw": 1183,
+      "sh": 193,
+      "cx": 0,
+      "cy": 0,
+      "cw": 1183,
+      "ch": 193,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_15b.png"
+    },
+    {
+      "id": "16",
+      "section": 16,
+      "title": "Đổi tên để nhận diện đúng trạm",
+      "source": "docs/report_images/section5/source/device-settings.png",
+      "callouts": [
+        {
+          "x": 3,
+          "y": 32,
+          "title": "Kiểm tra mã thiết bị",
+          "text": "Tên hiển thị có thể đổi; mã nhận diện vẫn giữ nguyên."
+        },
+        {
+          "x": 3,
+          "y": 49,
+          "title": "Nhập tên dễ nhận biết",
+          "text": "Đặt tên gắn với đúng khu vườn hoặc vị trí trạm."
+        },
+        {
+          "x": 96,
+          "y": 77,
+          "title": "Sửa từng thiết bị",
+          "text": "Dùng danh sách phía dưới để chọn đúng dòng cần sửa."
+        }
+      ],
+      "sw": 2464,
+      "sh": 608,
+      "cx": 0,
+      "cy": 0,
+      "cw": 2464,
+      "ch": 608,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_16.png"
+    },
+    {
+      "id": "16b",
+      "section": 16,
+      "title": "Tạo tài khoản và chọn bậc quyền",
+      "source": "web-hmi/src/assets/guide/accounts.webp",
+      "extra": true,
+      "callouts": [
+        {
+          "x": 3,
+          "y": 60,
+          "title": "Thông tin tài khoản",
+          "text": "Điền tên đăng nhập, tên hiển thị và mật khẩu."
+        },
+        {
+          "x": 67,
+          "y": 80,
+          "title": "Chọn vai trò",
+          "text": "Guest chỉ xem; User vận hành; Admin quản trị."
+        },
+        {
+          "x": 95,
+          "y": 62,
+          "title": "Thêm tài khoản",
+          "text": "Kiểm tra lại trước khi tạo bằng tài khoản Admin."
+        }
+      ],
+      "sw": 1183,
+      "sh": 187,
+      "cx": 0,
+      "cy": 0,
+      "cw": 1183,
+      "ch": 187,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_16b.png"
+    },
+    {
+      "id": "17",
+      "section": 17,
+      "title": "Xuất CSV: chọn → kiểm tra → tải",
+      "source": "web-hmi/src/assets/guide/csv.webp",
+      "callouts": [
+        {
+          "x": 3,
+          "y": 20,
+          "title": "1 · Chọn trạm",
+          "text": "Kiểm tra lại trạm ngay trong cửa sổ xuất."
+        },
+        {
+          "x": 3,
+          "y": 39,
+          "title": "2 · Chọn thời gian",
+          "text": "Chọn mốc nhanh hoặc nhập ngày giờ bắt đầu/kết thúc."
+        },
+        {
+          "x": 3,
+          "y": 51,
+          "title": "3 · Kiểm tra dữ liệu",
+          "text": "Đọc số dòng và thời điểm đầu/cuối của kết quả."
+        },
+        {
+          "x": 95,
+          "y": 94,
+          "title": "4 · Tải và mở tệp",
+          "text": "Kiểm tra cột thời gian và số liệu sau khi tải."
+        }
+      ],
+      "sw": 512,
+      "sh": 683,
+      "cx": 0,
+      "cy": 0,
+      "cw": 512,
+      "ch": 683,
+      "wide": false,
+      "compact": true,
+      "narrow": false,
+      "file": "s5_17.png"
+    },
+    {
+      "id": "18",
+      "section": 18,
+      "title": "Tìm nút tạo bản sao và tải tệp",
+      "source": "docs/report_images/section5/source/backup-panel.png",
+      "callouts": [
+        {
+          "x": 94,
+          "y": 13,
+          "title": "Tạo tệp hôm nay",
+          "text": "Yêu cầu xuất số liệu ngày hiện tại trên máy chủ."
+        },
+        {
+          "x": 95,
+          "y": 58,
+          "title": "Làm mới danh sách",
+          "text": "Xem các tệp mà máy chủ đang cung cấp."
+        },
+        {
+          "x": 75,
+          "y": 25,
+          "title": "Mở nơi lưu Drive",
+          "text": "Kiểm tra tệp và thời điểm cập nhật trong thư mục."
+        }
+      ],
+      "note": "Ảnh chụp cục bộ với danh sách tệp trống minh họa; không phải kết quả sao lưu đang chạy trên VPS.",
+      "sw": 2464,
+      "sh": 538,
+      "cx": 0,
+      "cy": 0,
+      "cw": 2464,
+      "ch": 538,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_18.png"
+    },
+    {
+      "id": "19",
+      "section": 19,
+      "title": "Phân biệt dự báo khu vực với số đo tại vườn",
+      "source": "web-hmi/src/assets/guide/weather.webp",
+      "callouts": [
+        {
+          "x": 79,
+          "y": 9,
+          "title": "Chọn khu vực",
+          "text": "Đổi địa danh, dùng GPS khi cấp quyền hoặc làm mới."
+        },
+        {
+          "x": 36,
+          "y": 46,
+          "title": "Giờ thiết bị",
+          "text": "Đồng bộ gửi giờ xuống RTC; cần đối chiếu giờ nhận về."
+        },
+        {
+          "x": 58,
+          "y": 25,
+          "title": "Dự báo bốn ngày",
+          "text": "Đây là thông tin thời tiết khu vực."
+        },
+        {
+          "x": 3,
+          "y": 91,
+          "title": "Không khí tại vườn",
+          "text": "Dòng riêng này lấy nhiệt độ, độ ẩm, VPD từ trạm."
+        }
+      ],
+      "sw": 1232,
+      "sh": 474,
+      "cx": 0,
+      "cy": 0,
+      "cw": 1232,
+      "ch": 474,
+      "wide": false,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_19.png"
+    },
+    {
+      "id": "20",
+      "section": 20,
+      "title": "Ba tình huống Demo dùng để làm quen",
+      "source": "docs/report_images/section5/source/demo-tools.png",
+      "callouts": [
+        {
+          "x": 5,
+          "y": 75,
+          "title": "Bồn cạn",
+          "text": "Thử cách giao diện hiển thị bồn thiếu nước."
+        },
+        {
+          "x": 42,
+          "y": 75,
+          "title": "Đất khô",
+          "text": "Hạ số đo mô phỏng để quan sát điều kiện AUTO."
+        },
+        {
+          "x": 82,
+          "y": 75,
+          "title": "Nóng khô",
+          "text": "Thử điều kiện VPD cao và phần bù hàng C."
+        }
+      ],
+      "note": "Các nút trong hình tạo tình huống trên trình duyệt, không phải lệnh vận hành phần cứng thật.",
+      "sw": 898,
+      "sh": 92,
+      "cx": 0,
+      "cy": 0,
+      "cw": 898,
+      "ch": 92,
+      "wide": true,
+      "compact": true,
+      "narrow": false,
+      "file": "s5_20.png"
+    },
+    {
+      "id": "21",
+      "section": 21,
+      "title": "Tìm câu trả lời ngay trong phần Hướng dẫn",
+      "source": "docs/report_images/section5/source/guide-search.png",
+      "crop": [
+        330,
+        100,
+        1250,
+        650
+      ],
+      "callouts": [
+        {
+          "x": 5,
+          "y": 49,
+          "title": "Tìm theo từ khóa",
+          "text": "Nhập tên nút, thao tác hoặc chỉ số cần tìm."
+        },
+        {
+          "x": 96,
+          "y": 53,
+          "title": "Mở hoặc thu gọn",
+          "text": "Điều chỉnh lượng hướng dẫn hiển thị."
+        },
+        {
+          "x": 4,
+          "y": 72,
+          "title": "Chọn chủ đề",
+          "text": "Mục lục đưa đến phần đang cần đọc."
+        }
+      ],
+      "sw": 3360,
+      "sh": 2100,
+      "cx": 660,
+      "cy": 200,
+      "cw": 2500,
+      "ch": 1300,
+      "wide": false,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_21.png"
+    },
+    {
+      "id": "22",
+      "section": 22,
+      "title": "Nhận biết lúc chưa có dữ liệu từ trạm",
+      "source": "docs/report_images/section5/source/live-waiting.png",
+      "crop": [
+        240,
+        0,
+        1440,
+        335
+      ],
+      "callouts": [
+        {
+          "x": 22,
+          "y": 7,
+          "title": "Đọc trạng thái",
+          "text": "Chờ kết nối không đồng nghĩa với số đo bằng 0."
+        },
+        {
+          "x": 60,
+          "y": 7,
+          "title": "Làm mới và hiển thị",
+          "text": "Tải lại số liệu, đổi sáng/tối hoặc ngôn ngữ."
+        },
+        {
+          "x": 55,
+          "y": 72,
+          "title": "Xem các ô số liệu",
+          "text": "Dấu gạch hoặc trạng thái chờ cần được đọc cùng thời điểm mẫu."
+        }
+      ],
+      "note": "Chụp cục bộ khi chưa nối máy chủ; đây là minh họa trạng thái chờ, không phải tình trạng hiện tại của vườn.",
+      "sw": 3360,
+      "sh": 2100,
+      "cx": 480,
+      "cy": 0,
+      "cw": 2880,
+      "ch": 670,
+      "wide": true,
+      "compact": false,
+      "narrow": false,
+      "file": "s5_22.png"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import React from "react";
-import { Clock, Download, Gauge, Play, Square } from "lucide-react";
+import { Clock, Download, Gauge, Play, RotateCcw, Square } from "lucide-react";
 import type { AppMode, ControlMode, SelectedSensor, SystemConfig, TelemetrySample, WeatherData, WeatherLocation } from "../types";
 import HydraulicSchematic from "./HydraulicSchematic";
 import SensorChart from "./SensorChart";
@@ -23,9 +23,11 @@ interface OverviewTabProps {
   onUseGpsWeather: () => void;
   onSyncRtc?: () => void;
   onRowAction: (action: "start" | "stop", row: 1 | 2 | 3) => void;
+  onResetWater?: (row?: number) => void;
   onTogglePump: () => void;
   onChangeControlMode: (nextMode: ControlMode) => void;
   onSelectSensor: (sensor: SelectedSensor) => void;
+  onOpenChart?: (metric: "soil" | "climate" | "water" | "pump") => void;
   onExportCsv: () => void;
   onDemoToggleTank?: () => void;
   onDemoDrySoil?: () => void;
@@ -51,9 +53,11 @@ export default function OverviewTab({
   onUseGpsWeather,
   onSyncRtc,
   onRowAction,
+  onResetWater,
   onTogglePump,
   onChangeControlMode,
   onSelectSensor,
+  onOpenChart,
   onExportCsv,
   onDemoToggleTank,
   onDemoDrySoil,
@@ -85,9 +89,11 @@ export default function OverviewTab({
         busy={busy}
         onTogglePump={onTogglePump}
         onToggleRow={onRowAction}
+        onResetWater={onResetWater}
         onChangeControlMode={onChangeControlMode}
         onToggleTank={mode === "demo" ? onDemoToggleTank : undefined}
         onSelectSensor={onSelectSensor}
+        onOpenChart={onOpenChart}
       />
 
       {/* 2. 3 THẺ ĐIỀU KHIỂN 3 HÀNG */}
@@ -113,7 +119,7 @@ export default function OverviewTab({
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-500">Chậu A-1 → A-4:</span>
-                  <span className="text-slate-400">Chỉ lắp YF-S201</span>
+                  <span className="text-slate-400">Tưới nhỏ giọt (4 béc)</span>
                 </div>
               </div>
             ),
@@ -177,9 +183,20 @@ export default function OverviewTab({
                   <span className="inline-flex items-center gap-1 text-slate-500">
                     <Gauge className="w-3.5 h-3.5" /> Lưu lượng / Hôm nay:
                   </span>
-                  <span className="font-bold text-slate-900">
+                  <span className="font-bold text-slate-900 inline-flex items-center gap-1.5">
                     {row.flow_lpm != null ? `${row.flow_lpm.toFixed(1)} L/phút • ` : ""}
                     {row.daily_l.toFixed(2)} L
+                    {canControl && onResetWater && (
+                      <button
+                        type="button"
+                        onClick={() => onResetWater(row.id)}
+                        disabled={busy}
+                        className="p-1 rounded-md hover:bg-slate-100 text-slate-400 hover:text-sky-600 transition-colors"
+                        title="Đặt lại (Reset) lượng nước hàng này về 0 Lít"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
+                    )}
                   </span>
                 </div>
               </div>
@@ -348,7 +365,11 @@ export default function OverviewTab({
       </div>
 
       {/* 4. BIỂU ĐỒ LỊCH SỬ */}
-      <SensorChart samples={history} config={config} />
+      <SensorChart
+        samples={history}
+        config={config}
+        onExpand={(m) => onOpenChart?.(m)}
+      />
     </div>
   );
 }

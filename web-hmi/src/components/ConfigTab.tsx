@@ -1,11 +1,34 @@
 import React, { useEffect, useState } from "react";
-import { Clock, Download, FileSpreadsheet, Lock, RefreshCw, RotateCcw, Save, Server, ShieldCheck, Wifi } from "lucide-react";
-import type { SystemConfig, UserAccount, UserRole } from "../types";
+import {
+  Check,
+  Clock,
+  Copy,
+  Cpu,
+  Download,
+  Droplets,
+  Edit2,
+  ExternalLink,
+  FileSpreadsheet,
+  FolderOpen,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Server,
+  ShieldCheck,
+  Trash2,
+  Wifi,
+  X,
+} from "lucide-react";
+import type { DeviceInfo, SystemConfig, TelemetrySample, UserAccount, UserRole } from "../types";
 import { DEFAULT_CONFIG } from "../types";
+import type { BackendApi } from "../services/api";
 import UserManagementPanel from "./UserManagementPanel";
 
 interface ConfigTabProps {
+  api?: BackendApi;
   config: SystemConfig;
+  sample?: TelemetrySample | null;
   confirmControl: boolean;
   rtcTime?: string | null;
   canControl: boolean;
@@ -20,7 +43,11 @@ interface ConfigTabProps {
   deviceId?: string;
   deviceName?: string;
   deviceStatus?: string;
+  devices?: DeviceInfo[];
+  onSelectDevice?: (deviceId: string) => void;
   onSaveDeviceName: (name: string) => Promise<void>;
+  onUpdateDeviceName?: (deviceId: string, name: string) => Promise<void>;
+  onDeleteDevice?: (deviceId: string) => Promise<void>;
   onChangeConfirmControl: (next: boolean) => void;
   onChange: React.Dispatch<React.SetStateAction<SystemConfig>>;
   onSave: () => void;
@@ -35,7 +62,9 @@ interface ConfigTabProps {
 }
 
 export default function ConfigTab({
+  api,
   config,
+  sample,
   confirmControl,
   rtcTime,
   canControl,
@@ -50,7 +79,11 @@ export default function ConfigTab({
   deviceId,
   deviceName,
   deviceStatus,
+  devices = [],
+  onSelectDevice,
   onSaveDeviceName,
+  onUpdateDeviceName,
+  onDeleteDevice,
   onChangeConfirmControl,
   onChange,
   onSave,
@@ -64,8 +97,15 @@ export default function ConfigTab({
   apiUrl,
 }: ConfigTabProps) {
   const apiBase = apiUrl || (typeof window !== "undefined" ? window.location.origin : "");
+  const canEditDevice = effectiveRole === "admin" || effectiveRole === "user";
   const [editedDeviceName, setEditedDeviceName] = useState(deviceName ?? "");
   const [savingDeviceName, setSavingDeviceName] = useState(false);
+
+  // Chỉnh sửa tên từng thiết bị trong danh sách
+  const [editingDeviceId, setEditingDeviceId] = useState<string | null>(null);
+  const [editingDeviceNameDraft, setEditingDeviceNameDraft] = useState<string>("");
+  const [savingDeviceId, setSavingDeviceId] = useState<string | null>(null);
+
   useEffect(() => setEditedDeviceName(deviceName ?? ""), [deviceId, deviceName]);
 
   const saveDeviceName = async () => {
@@ -76,11 +116,59 @@ export default function ConfigTab({
     }
     setSavingDeviceName(true);
     try {
-      await onSaveDeviceName(name);
+      if (deviceId && onUpdateDeviceName) {
+        await onUpdateDeviceName(deviceId, name);
+      } else {
+        await onSaveDeviceName(name);
+      }
     } catch (error) {
       onNotify(error instanceof Error ? error.message : "Không lưu được tên thiết bị.");
     } finally {
       setSavingDeviceName(false);
+    }
+  };
+
+  const startEditDevice = (dev: DeviceInfo) => {
+    setEditingDeviceId(dev.id);
+    setEditingDeviceNameDraft(dev.name || dev.id);
+  };
+
+  const handleSaveItemName = async (targetId: string) => {
+    const name = editingDeviceNameDraft.trim();
+    if (!name || name.length > 255) {
+      onNotify("Tên thiết bị phải có từ 1 đến 255 ký tự.");
+      return;
+    }
+    setSavingDeviceId(targetId);
+    try {
+      if (onUpdateDeviceName) {
+        await onUpdateDeviceName(targetId, name);
+      } else if (targetId === deviceId) {
+        await onSaveDeviceName(name);
+      }
+      setEditingDeviceId(null);
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : "Không lưu được tên thiết bị.");
+    } finally {
+      setSavingDeviceId(null);
+    }
+  };
+
+  const [deletingDeviceId, setDeletingDeviceId] = useState<string | null>(null);
+
+  const handleDeleteItem = async (targetDev: DeviceInfo) => {
+    if (!window.confirm(`Bạn có chắc chắn muốn xóa thiết bị "${targetDev.name || targetDev.id}"? Toàn bộ dữ liệu lịch sử của thiết bị sẽ bị xóa vĩnh viễn.`)) {
+      return;
+    }
+    setDeletingDeviceId(targetDev.id);
+    try {
+      if (onDeleteDevice) {
+        await onDeleteDevice(targetDev.id);
+      }
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Không xóa được thiết bị.");
+    } finally {
+      setDeletingDeviceId(null);
     }
   };
 
@@ -94,19 +182,37 @@ export default function ConfigTab({
   const [loadingBackups, setLoadingBackups] = useState(false);
   const [generatingToday, setGeneratingToday] = useState(false);
 
-  const backupDownloadName = (filename: string) => {
-    const match = filename.match(/^tuoi_cay_.+_(\d{4}-\d{2}-\d{2})\.csv$/i);
-    return match ? `Tuoi_cay_${match[1]}.csv` : filename;
+  const parseBackupInfo = (filename: string) => {
+    const match = filename.match(/^tuoi_cay_(.+)_(d{4}-d{2}-d{2})\.csv$/i);
+    if (match) {
+      const devId = match[1];
+      const dateStr = match[2];
+      const dev = devices.find((d) => d.id === devId);
+      return {
+        deviceId: devId,
+        deviceName: dev?.name || devId,
+        date: dateStr,
+        displayTitle: `Tuoi_cay_${dateStr}.csv`,
+        downloadName: `Tuoi_cay_${devId}_${dateStr}.csv`,
+      };
+    }
+    return {
+      deviceId: "",
+      deviceName: "",
+      date: "",
+      displayTitle: filename,
+      downloadName: filename,
+    };
   };
 
   const downloadBackup = async (file: { filename: string; download_url: string }) => {
     try {
-      const response = await fetch(`${apiBase.replace(/\/+$/, "")}/backups/${encodeURIComponent(file.filename)}?v=${Date.now()}`, { cache: "no-store" });
-      if (!response.ok) throw new Error(`Không tải được file CSV (HTTP ${response.status}).`);
-      const url = URL.createObjectURL(await response.blob());
+      if (!api) throw new Error("Chưa kết nối API Backend.");
+      const blob = await api.downloadBackupBlob(file.filename);
+      const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = backupDownloadName(file.filename);
+      link.download = parseBackupInfo(file.filename).downloadName;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -117,13 +223,11 @@ export default function ConfigTab({
   };
 
   const fetchBackups = async () => {
+    if (!api) return;
     setLoadingBackups(true);
     try {
-      const res = await fetch(`${apiBase.replace(/\/+$/, "")}/backups?t=${Date.now()}`, { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        setBackupFiles(data || []);
-      }
+      const data = await api.getBackups();
+      setBackupFiles(data || []);
     } catch {
       // Bỏ qua lỗi kết nối
     } finally {
@@ -132,24 +236,27 @@ export default function ConfigTab({
   };
 
   useEffect(() => {
-    if (isLive) {
+    if (isLive && api) {
       fetchBackups();
     }
-  }, [isLive, apiBase]);
+  }, [isLive, api]);
 
   const handleGenerateToday = async () => {
+    if (!api) {
+      onNotify("Chưa kết nối API Backend.");
+      return;
+    }
     setGeneratingToday(true);
     try {
-      const res = await fetch(`${apiBase}/backups/generate_today`, { method: "POST" });
-      if (res.ok) {
-        const data = await res.json();
-        await fetchBackups();
-        onNotify(`Đã cập nhật ${data.files_created?.length || 0} file CSV (${(data.files_created || []).reduce((total: number, file: { records_count?: number }) => total + (file.records_count || 0), 0)} bản ghi).`);
-      } else {
-        onNotify("Lỗi khi kích hoạt sao lưu hôm nay.");
-      }
+      const data = await api.generateTodayBackup();
+      await fetchBackups();
+      const totalRecs = (data.files_created || []).reduce(
+        (total: number, file: { records_count?: number }) => total + (file.records_count || 0),
+        0
+      );
+      onNotify(`Đã tạo thành công ${data.files_created?.length || 0} file CSV sao lưu hôm nay (${totalRecs.toLocaleString()} bản ghi).`);
     } catch (e: any) {
-      onNotify(`Không thể kết nối máy chủ: ${e.message}`);
+      onNotify(`Lỗi khi kích hoạt sao lưu hôm nay: ${e.message || "Không thể kết nối máy chủ"}`);
     } finally {
       setGeneratingToday(false);
     }
@@ -172,28 +279,164 @@ export default function ConfigTab({
 
   return (
     <div className="space-y-5">
-      {isLive && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs space-y-3">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">Thông tin thiết bị trong nhật ký Backend</h2>
-            <p className="text-xs text-slate-500 mt-1">Tên hiển thị trong danh sách thiết bị và báo cáo. Mã MQTT <strong className="font-mono">{deviceId}</strong> và log cũ không thay đổi.</p>
+      {/* Quản lý & Đổi tên thiết bị */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 shrink-0">
+              <Cpu className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Quản lý &amp; Đổi tên thiết bị</h2>
+              <p className="text-xs text-slate-500">Đổi tên hiển thị cho các trạm điều khiển trong danh sách. Mã MQTT và dữ liệu cũ không thay đổi.</p>
+            </div>
           </div>
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="flex-1 min-w-[220px] text-xs font-semibold text-slate-700" htmlFor="device-display-name">
-              Tên thiết bị
-              <input id="device-display-name" type="text" maxLength={255} value={editedDeviceName}
-                onChange={(event) => setEditedDeviceName(event.target.value)} disabled={effectiveRole !== "admin" || savingDeviceName}
-                placeholder="Ví dụ: stm32_hvnn_test_01"
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 disabled:bg-slate-100" />
-            </label>
-            {effectiveRole === "admin" && (
-              <button type="button" onClick={saveDeviceName} disabled={savingDeviceName || !editedDeviceName.trim() || editedDeviceName.trim() === deviceName}
-                className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">{savingDeviceName ? "Đang lưu..." : "Lưu tên"}</button>
+          {deviceId && (
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+              <span className="text-slate-500">Đang chọn:</span>
+              <strong className="font-semibold text-slate-800">{deviceName || deviceId}</strong>
+              <span className={`inline-block w-2 h-2 rounded-full ${deviceStatus === "online" ? "bg-emerald-500" : "bg-slate-400"}`} />
+            </div>
+          )}
+        </div>
+
+        {/* Ô đổi tên thiết bị đang làm việc */}
+        <div className="bg-slate-50/80 rounded-xl p-3.5 border border-slate-200/80 space-y-2">
+          <div className="text-xs font-bold text-slate-700 flex items-center justify-between">
+            <span>Đổi tên thiết bị đang giám sát: <span className="font-mono text-emerald-700">[{deviceId}]</span></span>
+            {deviceStatus && (
+              <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${deviceStatus === "online" ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"}`}>
+                {deviceStatus === "online" ? "● Online" : "○ Offline"}
+              </span>
             )}
           </div>
-          {effectiveRole !== "admin" && <p className="text-xs text-slate-500">Chỉ Admin có thể sửa tên thiết bị.</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id="device-display-name"
+              type="text"
+              maxLength={255}
+              value={editedDeviceName}
+              onChange={(event) => setEditedDeviceName(event.target.value)}
+              disabled={!canEditDevice || savingDeviceName}
+              placeholder="Nhập tên mới cho thiết bị..."
+              className="flex-1 min-w-[220px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100"
+            />
+            {canEditDevice ? (
+              <button
+                type="button"
+                onClick={saveDeviceName}
+                disabled={savingDeviceName || !editedDeviceName.trim() || editedDeviceName.trim() === deviceName}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-2 text-xs font-bold text-white shadow-xs transition-colors disabled:opacity-40"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingDeviceName ? "Đang lưu..." : "Lưu tên thiết bị"}
+              </button>
+            ) : (
+              <span className="text-xs text-slate-500 italic">Đăng nhập tài khoản để đổi tên</span>
+            )}
+          </div>
         </div>
-      )}
+
+        {/* Danh sách toàn bộ thiết bị trong hệ thống */}
+        {devices && devices.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <h3 className="text-xs font-bold text-slate-700">Tất cả thiết bị trong hệ thống ({devices.length}):</h3>
+            <div className="divide-y divide-slate-100 border border-slate-200/90 rounded-xl overflow-hidden bg-white">
+              {devices.map((dev) => {
+                const isCurrent = dev.id === deviceId;
+                const isEditingThis = editingDeviceId === dev.id;
+
+                return (
+                  <div key={dev.id} className={`p-3 flex flex-wrap items-center justify-between gap-3 text-xs transition-colors ${isCurrent ? "bg-emerald-50/40" : "hover:bg-slate-50"}`}>
+                    <div className="flex items-center gap-2.5 min-w-[240px]">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${dev.status === "online" ? "bg-emerald-500 shadow-xs shadow-emerald-400" : "bg-slate-300"}`} />
+                      <div>
+                        {isEditingThis ? (
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <input
+                              type="text"
+                              value={editingDeviceNameDraft}
+                              onChange={(e) => setEditingDeviceNameDraft(e.target.value)}
+                              disabled={savingDeviceId === dev.id}
+                              className="px-2.5 py-1 rounded-lg border border-emerald-400 text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                              placeholder="Nhập tên mới..."
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveItemName(dev.id)}
+                              disabled={savingDeviceId === dev.id || !editingDeviceNameDraft.trim()}
+                              className="p-1 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                              title="Lưu"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingDeviceId(null)}
+                              disabled={savingDeviceId === dev.id}
+                              className="p-1 rounded-md bg-slate-200 text-slate-700 hover:bg-slate-300"
+                              title="Hủy"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-slate-800 text-xs">{dev.name || dev.id}</span>
+                            {isCurrent && (
+                              <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                                Đang chọn
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                          Mã ID: {dev.id} • {dev.status === "online" ? "Trực tuyến" : "Ngoại tuyến"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {canEditDevice && !isEditingThis && (
+                        <button
+                          type="button"
+                          onClick={() => startEditDevice(dev)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-semibold text-[11px] transition-colors"
+                        >
+                          <Edit2 className="w-3 h-3 text-slate-500" />
+                          Đổi tên
+                        </button>
+                      )}
+                      {!isCurrent && onSelectDevice && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectDevice(dev.id)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-50 hover:text-emerald-800 text-slate-700 font-semibold text-[11px] transition-colors"
+                        >
+                          Chọn làm việc
+                        </button>
+                      )}
+                      {canEditDevice && !isCurrent && onDeleteDevice && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteItem(dev)}
+                          disabled={deletingDeviceId === dev.id}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 font-semibold text-[11px] transition-colors disabled:opacity-40"
+                          title="Xóa thiết bị"
+                        >
+                          <Trash2 className="w-3 h-3 text-rose-500" />
+                          {deletingDeviceId === dev.id ? "Đang xóa..." : "Xóa"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
       {/* Tùy chọn giao diện điều khiển trên Webapp */}
       <div className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-start gap-3">
@@ -246,7 +489,7 @@ export default function ConfigTab({
             </div>
             <span className="text-[11px] font-medium text-slate-500">Mã thiết bị: <strong className="font-mono text-slate-700">{deviceId || "stm32_01"}</strong></span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/60 space-y-1">
               <div className="text-[11px] text-slate-500 font-medium">Trình duyệt ↔ Backend (WebSocket)</div>
               <div className="font-bold flex items-center gap-1.5">
@@ -272,6 +515,24 @@ export default function ConfigTab({
               <div className="text-[11px] text-slate-500 font-medium">Máy chủ MQTT Broker</div>
               <div className="font-bold text-slate-800 truncate" title="EMQX Cloud TLS Port 8883">
                 EMQX Cloud (TLS 8883)
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/60 space-y-1">
+              <div className="text-[11px] text-slate-500 font-medium">Thư mục Google Drive</div>
+              <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                <FolderOpen className="w-3.5 h-3.5 text-emerald-600" />
+                <a
+                  href="https://drive.google.com/drive/folders/16SKU77l-dcnhawxh-SAJGT0E8i2um0QZ?usp=sharing"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-700 hover:underline inline-flex items-center gap-1"
+                  title="Mở thư mục Google Drive chứa file sao lưu"
+                >
+                  Mở Drive <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <div className="text-[10px] text-slate-500 truncate" title="Thư mục sao lưu dữ liệu tự động">
+                Chứa file sao lưu CSV
               </div>
             </div>
           </div>
@@ -369,7 +630,7 @@ export default function ConfigTab({
               onChange={(e) => onChange((p) => ({ ...p, row1Mode: e.target.value as "volume" | "duration" }))}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-medium"
             >
-              <option value="volume">Cấp đủ thể tích V (Lít) — YF-S201</option>
+              <option value="volume">Cấp đủ thể tích V (Lít) — Theo lưu lượng đo</option>
               <option value="duration">Mở trong N giây cố định</option>
             </select>
           </label>
@@ -597,61 +858,166 @@ export default function ConfigTab({
         </div>
       </div>
 
-      {/* Hiệu chuẩn ADC 4 cảm biến đất + Phao */}
+      {/* HIỆU CHUẨN CẢM BIẾN ĐỘ ẨM ĐẤT (ADC 12-bit) */}
+      <details className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3" open>
+        <summary className="text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer select-none flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Droplets className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span className="text-sm">Hiệu Chuẩn Cảm Biến Độ Ẩm Đất (ADC 12-bit)</span>
+          </div>
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+            ADC 0 – 4095
+          </span>
+        </summary>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Điều chỉnh giá trị ADC đo khi cảm biến khô trong không khí (Air ADC ~ 0% ẩm) và khi nhúng trong nước bão hòa (Water ADC ~ 100% ẩm). <em>Nhập số và bấm <strong>Enter</strong> hoặc nút <strong>Lưu mốc ADC</strong> để gửi xuống STM32.</em>
+          </p>
+          <button
+            type="button"
+            disabled={!canConfigStm32 || busy}
+            onClick={onSave}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-all shadow-xs disabled:opacity-40 shrink-0 cursor-pointer"
+            title="Lưu các mốc ADC và gửi xuống STM32"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {busy ? "Đang gửi..." : "Lưu mốc ADC"}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs pt-1">
+          {[
+            { label: "S1 • Hàng B (Chậu B-1)", channel: "PA0", idx: 0 },
+            { label: "S2 • Hàng B (Chậu B-3)", channel: "PA1", idx: 1 },
+            { label: "S3 • Hàng C (Chậu C-1)", channel: "PA2", idx: 2 },
+            { label: "S4 • Hàng C (Chậu C-3)", channel: "PA3", idx: 3 },
+          ].map(({ label, channel, idx }) => {
+            const dryVal = (config.soilDry ?? DEFAULT_CONFIG.soilDry)[idx];
+            const wetVal = (config.soilWet ?? DEFAULT_CONFIG.soilWet)[idx];
+            const livePct = sample?.soil_pct?.[idx];
+            const delta = dryVal - wetVal;
+
+            return (
+              <div
+                key={idx}
+                className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-1 pb-1.5 border-b border-slate-100 dark:border-slate-800">
+                  <div className="font-bold text-slate-800 dark:text-slate-200 text-xs truncate" title={label}>
+                    {label}
+                  </div>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-bold">
+                    {channel}
+                  </span>
+                </div>
+
+                {livePct != null && (
+                  <div className="flex items-center justify-between text-[11px] bg-emerald-50/80 dark:bg-emerald-950/40 px-2 py-1 rounded-lg border border-emerald-200/60 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300">
+                    <span className="font-medium">Đo thực tế:</span>
+                    <strong className="font-bold tabular-nums">{livePct.toFixed(1)}%</strong>
+                  </div>
+                )}
+
+                <label className="block space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-600 dark:text-slate-400 font-medium">Khô (Air ADC):</span>
+                    <span className="text-[10px] text-slate-400">0% ẩm</span>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={4095}
+                    value={dryVal}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && canConfigStm32 && !busy) {
+                        e.preventDefault();
+                        onSave();
+                      }
+                    }}
+                    onChange={(e) => {
+                      const text = e.target.value;
+                      const val = text === "" ? 0 : Number(text);
+                      if (!Number.isNaN(val)) {
+                        onChange((prev) => {
+                          const next = [...(prev.soilDry ?? DEFAULT_CONFIG.soilDry)] as [number, number, number, number];
+                          next[idx] = val;
+                          return { ...prev, soilDry: next };
+                        });
+                      }
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                    placeholder="3100"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-600 dark:text-slate-400 font-medium">Ướt (Water ADC):</span>
+                    <span className="text-[10px] text-slate-400">100% ẩm</span>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={4095}
+                    value={wetVal}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && canConfigStm32 && !busy) {
+                        e.preventDefault();
+                        onSave();
+                      }
+                    }}
+                    onChange={(e) => {
+                      const text = e.target.value;
+                      const val = text === "" ? 0 : Number(text);
+                      if (!Number.isNaN(val)) {
+                        onChange((prev) => {
+                          const next = [...(prev.soilWet ?? DEFAULT_CONFIG.soilWet)] as [number, number, number, number];
+                          next[idx] = val;
+                          return { ...prev, soilWet: next };
+                        });
+                      }
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                    placeholder="1250"
+                  />
+                </label>
+
+                <div className="pt-1 flex items-center justify-between text-[10px]">
+                  <span className="text-slate-400">Độ nhạy Δ:</span>
+                  <span className={`font-mono font-bold ${delta >= 500 ? "text-emerald-600 dark:text-emerald-400" : delta > 0 ? "text-amber-600 dark:text-amber-400" : "text-rose-600 dark:text-rose-400"}`}>
+                    {delta} ADC {delta <= 0 && "(Lỗi: Khô ≤ Ướt)"}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+          <div className="p-2.5 rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-100 dark:border-sky-900 text-[11px] text-sky-900 dark:text-sky-200 leading-relaxed flex-1 min-w-[260px]">
+            💡 <strong>Hướng dẫn hiệu chuẩn:</strong> Lau khô que cảm biến trong không khí để đo mốc <strong>Khô (Air ADC ~ 3100)</strong>; nhúng ngập phần điện dung vào nước sạch để đo mốc <strong>Ướt (Water ADC ~ 1250)</strong>. STM32 tính: <code>Độ ẩm (%) = (Air − Đo) / (Air − Water) × 100%</code>.
+          </div>
+          <button
+            type="button"
+            disabled={!canConfigStm32 || busy}
+            onClick={onSave}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-all shadow-xs disabled:opacity-40 shrink-0 cursor-pointer"
+          >
+            <Save className="w-4 h-4" />
+            {busy ? "Đang gửi..." : "Lưu mốc ADC xuống STM32"}
+          </button>
+        </div>
+      </details>
+
+      {/* Cài đặt Công tắc phao bồn nước & Định mức đầu nhỏ giọt */}
       <details className="rounded-xl border border-slate-200 bg-slate-50/50 p-4" open>
         <summary className="text-xs font-bold text-slate-800 cursor-pointer select-none">
-          Hiệu chuẩn ADC 12-bit (4 cảm biến độ ẩm đất) &amp; Công tắc phao bồn nước
+          Cài đặt công tắc phao bồn nước &amp; Định mức lưu lượng tưới
         </summary>
-        <div className="mt-4 grid grid-cols-1 lg:grid-cols-5 gap-3 text-xs">
-          {[
-            { idx: 0, label: "S1 (Chậu B-1)" },
-            { idx: 1, label: "S2 (Chậu B-3)" },
-            { idx: 2, label: "S3 (Chậu C-1)" },
-            { idx: 3, label: "S4 (Chậu C-3)" },
-          ].map(({ idx, label }) => (
-            <div key={idx} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
-              <div className="font-bold text-slate-700">{label}</div>
-              <label className="block">
-                <span className="text-[11px] text-slate-500">ADC Khô (0%):</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={4095}
-                  value={config.soilDry[idx]}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    onChange((p) => {
-                      const next = [...p.soilDry] as [number, number, number, number];
-                      next[idx] = val;
-                      return { ...p, soilDry: next };
-                    });
-                  }}
-                  className="w-full mt-0.5 px-2 py-1.5 rounded-lg border border-slate-300 tabular-nums"
-                />
-              </label>
-              <label className="block">
-                <span className="text-[11px] text-slate-500">ADC Ướt (100%):</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={4095}
-                  value={config.soilWet[idx]}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    onChange((p) => {
-                      const next = [...p.soilWet] as [number, number, number, number];
-                      next[idx] = val;
-                      return { ...p, soilWet: next };
-                    });
-                  }}
-                  className="w-full mt-0.5 px-2 py-1.5 rounded-lg border border-slate-300 tabular-nums"
-                />
-              </label>
-            </div>
-          ))}
-
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
-            <div className="font-bold text-slate-700">Phao bồn &amp; Lưu lượng</div>
+            <div className="font-bold text-slate-700">Phao báo mức bồn nước</div>
             <label className="block">
               <span className="text-[11px] text-slate-500">Mức logic khi bồn cạn:</span>
               <select
@@ -663,6 +1029,10 @@ export default function ConfigTab({
                 <option value="high">Mức HIGH (hở mạch)</option>
               </select>
             </label>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+            <div className="font-bold text-slate-700">Bảo vệ dòng chảy</div>
             <label className="block">
               <span className="text-[11px] text-slate-500">Trễ kiểm tra mất dòng (giây):</span>
               <input
@@ -674,23 +1044,100 @@ export default function ConfigTab({
                 className="w-full mt-0.5 px-2 py-1.5 rounded-lg border border-slate-300 tabular-nums"
               />
             </label>
-            <label className="block">
-              <span className="text-[11px] text-slate-500">Hệ số YF-S201 (xung/Lít A,B,C):</span>
-              <input
-                type="number"
-                min={100}
-                max={2000}
-                value={(config.flowCalPulsesPerL ?? DEFAULT_CONFIG.flowCalPulsesPerL)[0]}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  onChange((p) => ({ ...p, flowCalPulsesPerL: [val, val, val] }));
-                }}
-                className="w-full mt-0.5 px-2 py-1.5 rounded-lg border border-slate-300 tabular-nums"
-              />
-            </label>
           </div>
         </div>
+
+        {/* TÁCH RIÊNG RA THÀNH MỘT HÀNG RỘNG RÃI PHÍA DƯỚI */}
+        <div className="mt-4 pt-3 border-t border-slate-200/80 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              <h4 className="text-xs font-bold text-slate-800">Định mức lưu lượng đầu nhỏ giọt từng chậu (Lít/giờ - L/h)</h4>
+            </div>
+            <span className="text-[11px] text-slate-400">12 chậu (4 chậu/hàng) • Bấm vào để nhập lưu lượng đo thực tế</span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {[
+              { rowName: "Hàng A — Hẹn giờ", code: "A" },
+              { rowName: "Hàng B — Độ ẩm đất", code: "B" },
+              { rowName: "Hàng C — Đa cảm biến", code: "C" },
+            ].map(({ rowName, code }) => {
+              const potRates = config.potDripRateLph ?? DEFAULT_CONFIG.potDripRateLph;
+              const totalRow = [1, 2, 3, 4].reduce((sum, p) => sum + (potRates[`${code}-${p}`] ?? 2), 0);
+              return (
+                <div key={code} className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-2xs space-y-2">
+                  <div className="flex items-center justify-between pb-1.5 border-b border-slate-100">
+                    <span className="font-bold text-slate-800 text-xs">{rowName}</span>
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 font-extrabold text-[11px] tabular-nums border border-emerald-200/60">
+                      Tổng: {totalRow} L/h
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {[1, 2, 3, 4].map((p) => {
+                      const potKey = `${code}-${p}`;
+                      const val = potRates[potKey] ?? 2;
+                      return (
+                        <label key={potKey} className="block text-center space-y-1">
+                          <span className="text-[10px] text-slate-500 font-bold block">{potKey}</span>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0.1"
+                            max="20"
+                            value={val}
+                            onChange={(e) => {
+                              const num = Number(e.target.value);
+                              onChange((prev) => ({
+                                ...prev,
+                                potDripRateLph: {
+                                  ...(prev.potDripRateLph ?? DEFAULT_CONFIG.potDripRateLph),
+                                  [potKey]: num,
+                                },
+                              }));
+                            }}
+                            className="w-full px-1.5 py-1.5 text-xs text-center rounded-lg border border-slate-300 tabular-nums font-bold text-emerald-700 bg-slate-50 focus:bg-white focus:border-emerald-500 focus:outline-none"
+                            title={`Lưu lượng đầu nhỏ giọt chậu ${potKey} (Lít/giờ)`}
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-slate-400 italic">
+            * Mẹo: Bạn có thể nhập nhanh ở bảng này hoặc bấm trực tiếp vào các nút <strong className="text-emerald-700">2L/h ✎</strong> trên sơ đồ giám sát.
+          </p>
+        </div>
       </details>
+
+      {/* THANH THAO TÁC LƯU DƯỚI ĐÁY */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+        <div className="text-xs text-slate-500 dark:text-slate-400">
+          Bấm <strong>"Lưu &amp; Gửi thông số"</strong> để lưu cấu hình và nạp ngay xuống Flash của STM32 qua MQTT.
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={!canConfigStm32 || busy}
+            onClick={() => onChange(DEFAULT_CONFIG)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold disabled:opacity-40 cursor-pointer shadow-2xs"
+          >
+            <RotateCcw className="w-3.5 h-3.5" /> Mặc định
+          </button>
+          <button
+            type="button"
+            disabled={!canConfigStm32 || busy}
+            onClick={onSave}
+            className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-40 shadow-xs cursor-pointer"
+          >
+            <Save className="w-4 h-4" />
+            {busy ? "Đang lưu..." : "Lưu & Gửi thông số"}
+          </button>
+        </div>
+      </div>
       </fieldset>
       </div>
 
@@ -716,10 +1163,22 @@ export default function ConfigTab({
               <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
                 Sao lưu Google Drive
               </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Lưu trữ tự động dữ liệu chuỗi thời gian ra CSV và đồng bộ lên thư mục đám mây Google Drive.
+              </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <a
+              href="https://drive.google.com/drive/folders/16SKU77l-dcnhawxh-SAJGT0E8i2um0QZ?usp=sharing"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/70 hover:bg-emerald-100 dark:hover:bg-emerald-900 text-emerald-800 dark:text-emerald-300 text-xs font-bold transition-colors cursor-pointer shadow-xs"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Mở Google Drive
+            </a>
             {onOpenCsvExport && (
               <button
                 type="button"
@@ -739,6 +1198,54 @@ export default function ConfigTab({
               <RefreshCw className={`w-3.5 h-3.5 ${generatingToday ? "animate-spin" : ""}`} />
               {generatingToday ? "Đang xuất CSV..." : "Sao lưu dữ liệu hôm nay ngay"}
             </button>
+          </div>
+        </div>
+
+        {/* THÔNG TIN THƯ MỤC GOOGLE DRIVE */}
+        <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <FolderOpen className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+              <span className="font-bold text-slate-900 dark:text-slate-100">
+                Thư mục lưu trữ sao lưu dữ liệu (Google Drive):
+              </span>
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                Đang kích hoạt
+              </span>
+            </div>
+            <div className="pl-6 text-[11px] text-slate-600 dark:text-slate-400 break-all font-mono">
+              <a
+                href="https://drive.google.com/drive/folders/16SKU77l-dcnhawxh-SAJGT0E8i2um0QZ?usp=sharing"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:underline text-emerald-700 dark:text-emerald-400"
+              >
+                https://drive.google.com/drive/folders/16SKU77l-dcnhawxh-SAJGT0E8i2um0QZ?usp=sharing
+              </a>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 pl-6 sm:pl-0 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard.writeText("https://drive.google.com/drive/folders/16SKU77l-dcnhawxh-SAJGT0E8i2um0QZ?usp=sharing");
+                onNotify("Đã sao chép liên kết thư mục Google Drive vào bộ nhớ tạm.");
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition-colors"
+              title="Sao chép liên kết"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Sao chép link
+            </button>
+            <a
+              href="https://drive.google.com/drive/folders/16SKU77l-dcnhawxh-SAJGT0E8i2um0QZ?usp=sharing"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs cursor-pointer transition-all"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Mở thư mục Drive
+            </a>
           </div>
         </div>
 
@@ -765,28 +1272,36 @@ export default function ConfigTab({
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden bg-white dark:bg-slate-800/40">
-              {backupFiles.map((f) => (
-                <div key={f.filename} className="p-2.5 sm:px-3 sm:py-2 flex items-center justify-between gap-3 text-xs">
-                  <div className="min-w-0 flex items-center gap-2">
-                    <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span className="font-bold text-slate-800 dark:text-slate-200 break-all text-xs">
-                      {backupDownloadName(f.filename)}
-                    </span>
-                    <span className="text-[11px] text-slate-400 shrink-0">({f.size_formatted})</span>
+              {backupFiles.map((f) => {
+                const info = parseBackupInfo(f.filename);
+                return (
+                  <div key={f.filename} className="p-2.5 sm:px-3 sm:py-2 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0 flex items-center gap-2">
+                      <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span className="font-bold text-slate-800 dark:text-slate-200 text-xs">
+                        {info.displayTitle}
+                      </span>
+                      {info.deviceName && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300 shrink-0 border border-slate-200 dark:border-slate-600">
+                          {info.deviceName}
+                        </span>
+                      )}
+                      <span className="text-[11px] text-slate-400 shrink-0">({f.size_formatted})</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[11px] text-slate-400 hidden sm:inline">{f.modified_at}</span>
+                      <button
+                        type="button"
+                        disabled={generatingToday || loadingBackups}
+                        onClick={() => downloadBackup(f)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/80 hover:bg-emerald-100 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold transition-colors cursor-pointer"
+                      >
+                        <Download className="w-3 h-3" /> Tải về
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[11px] text-slate-400 hidden sm:inline">{f.modified_at}</span>
-                    <button
-                      type="button"
-                      disabled={generatingToday || loadingBackups}
-                      onClick={() => downloadBackup(f)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/80 hover:bg-emerald-100 dark:hover:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold transition-colors cursor-pointer"
-                    >
-                      <Download className="w-3 h-3" /> Tải về
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

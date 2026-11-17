@@ -1,16 +1,112 @@
-/** v2: incremental telemetry backup every 15 minutes; no Web App deployment needed.
- * Script properties: API_BASE, BACKUP_READ_TOKEN, FOLDER_ID.
- * Replace Code.gs, run backupNow, inspect Drive, then run installBackupTriggers.
+/**
+ * v2.3: Sao lưu telemetry tự động lên Google Drive theo từng thư mục thiết bị riêng biệt.
+ * Phân biệt rõ ràng: "Hệ thống tưới tự động ( Vườn )" và "Thiết bị test 01".
  */
 const BACKUP_TZ = 'Asia/Ho_Chi_Minh';
 const BACKUP_CURSOR_KEY = 'BACKUP_CURSOR_V2';
+// Giới hạn dung lượng tối đa cho 1 file CSV ngày trên Drive (Google Apps Script cho phép tối đa 50 MB / Blob)
+const MAX_CSV_SIZE_BYTES = 40 * 1024 * 1024; // 40 MB (đáp ứng > 180.000 bản ghi/ngày)
+
+/**
+ * =========================================================================
+ * BƯỚC 1: Chọn hàm này và bấm "Chạy" (Run) để tự động nạp cấu hình hệ thống
+ * =========================================================================
+ */
+function caiDatBanDau() {
+  const p = PropertiesService.getScriptProperties();
+  p.setProperties({
+    'API_BASE': 'https://plantwatering.dpdns.org',
+    'BACKUP_READ_TOKEN': 'TomatoBackupKey_2026_HVNN_Secured_Token_X99',
+    'FOLDER_ID': '16SKU77l-dcnhawxh-SAJGT0E8i2um0QZ',
+    'DEVICE_FOLDER_NAMES': JSON.stringify({
+      'stm32_hvnn_test_01': 'Hệ thống tưới tự động ( Vườn )',
+      'stm32_vnn_test_01': 'Thiết bị test 01'
+    })
+  });
+  console.log('✅ Đã nạp cấu hình hệ thống thành công!');
+  console.log('👉 Hãy chọn hàm "backupNow" rồi bấm "Chạy" để đồng bộ dữ liệu ngay lập tức.');
+}
+
+/**
+ * Tách biệt và đổi tên chính xác 2 thư mục: Vườn (3 MB) và Test (0.9 KB)
+ */
+function tachBietThuMucThietBiTest() {
+  const c = config_();
+  const root = DriveApp.getFolderById(c.folder);
+  const folders = root.getFolders();
+  while (folders.hasNext()) {
+    const f = folders.next();
+    const files = f.getFilesByName('Tuoi_cay_2026-11-15.csv');
+    if (files.hasNext()) {
+      const file = files.next();
+      // File < 50 KB là của thiết bị test mô phỏng
+      if (file.getSize() < 50 * 1024) {
+        f.setName('Thiết bị test 01');
+        f.setDescription('tomato-backup-device=stm32_vnn_test_01');
+        console.log('✅ Đã đổi tên thư mục chứa file test thành: "Thiết bị test 01"');
+      } else {
+        f.setName('Hệ thống tưới tự động ( Vườn )');
+        f.setDescription('tomato-backup-device=stm32_hvnn_test_01');
+        console.log('✅ Đã xác nhận thư mục mạch vườn: "Hệ thống tưới tự động ( Vườn )"');
+      }
+    }
+  }
+}
+
+/**
+ * BẤM CHẠY HÀM NÀY ĐỂ XÓA CON TRỎ -> SCRIPT SẼ TẢI LẠI TOÀN BỘ 28.000+ BẢN GHI TỪ ĐẦU
+ */
+function datLaiCursorTuDau() {
+  PropertiesService.getScriptProperties().deleteProperty(BACKUP_CURSOR_KEY);
+  console.log('✅ Đã xóa con trỏ cũ thành công!');
+  console.log('👉 Bây giờ hãy chọn hàm "backupNow" và bấm "Chạy" (Run) để đồng bộ toàn bộ dữ liệu lên Drive.');
+}
+
+/**
+ * Kiểm tra kết nối và hiển thị chi tiết các file bên trong từng thư mục con trên Google Drive
+ */
+function kiemTraKetNoiDrive() {
+  const c = config_();
+  console.log('🔍 Đang kiểm tra thư mục Drive ID: ' + c.folder);
+  try {
+    const root = DriveApp.getFolderById(c.folder);
+    console.log('✅ Kết nối Drive thành công! Thư mục gốc: "' + root.getName() + '"');
+    
+    const folders = root.getFolders();
+    let folderCount = 0;
+    while (folders.hasNext()) {
+      folderCount++;
+      const f = folders.next();
+      const filesInSub = f.getFiles();
+      const subFiles = [];
+      while (filesInSub.hasNext()) {
+        const file = filesInSub.next();
+        subFiles.push(file.getName() + ' (' + (file.getSize() / 1024).toFixed(1) + ' KB)');
+      }
+      console.log('📁 Thư mục con [' + f.getName() + '] có ' + subFiles.length + ' file:');
+      if (subFiles.length) {
+        subFiles.forEach(name => console.log('   📄 ' + name));
+      } else {
+        console.log('   (Chưa có file CSV bên trong)');
+      }
+    }
+    if (folderCount === 0) {
+      console.log('📁 Chưa có thư mục con nào trong thư mục gốc.');
+    }
+  } catch (err) {
+    console.error('❌ Lỗi truy cập thư mục Drive: ' + err.message);
+  }
+}
 
 function config_() {
   const p = PropertiesService.getScriptProperties();
-  const c = {base: (p.getProperty('API_BASE') || '').replace(/\/+$/, ''),
-    token: p.getProperty('BACKUP_READ_TOKEN') || '', folder: p.getProperty('FOLDER_ID') || ''};
+  const c = {
+    base: (p.getProperty('API_BASE') || '').replace(/\/+$/, ''),
+    token: p.getProperty('BACKUP_READ_TOKEN') || '',
+    folder: p.getProperty('FOLDER_ID') || ''
+  };
   if (!/^https:\/\/[^/?#]+$/.test(c.base) || c.token.length < 32 || !c.folder)
-    throw new Error('Thiếu API_BASE (HTTPS), BACKUP_READ_TOKEN hoặc FOLDER_ID.');
+    throw new Error('Chưa cài đặt cấu hình! Hãy chọn hàm "caiDatBanDau" và bấm "Chạy" trước.');
   return c;
 }
 
@@ -18,17 +114,28 @@ function fetch_(c, path) {
   for (let attempt = 0; attempt < 3; attempt++) {
     let response;
     try {
-      response = UrlFetchApp.fetch(c.base + path, {headers: {'X-Backup-Token': c.token,
-        'User-Agent': 'TomatoDriveBackup/2.0', 'Accept-Encoding': 'identity'},
-        muteHttpExceptions: true, followRedirects: false, validateHttpsCertificates: true});
+      response = UrlFetchApp.fetch(c.base + path, {
+        headers: {
+          'X-Backup-Token': c.token,
+          'User-Agent': 'TomatoDriveBackup/2.0',
+          'Accept-Encoding': 'identity'
+        },
+        muteHttpExceptions: true,
+        followRedirects: false,
+        validateHttpsCertificates: true
+      });
     } catch (_) {
       if (attempt === 2) throw new Error('Không kết nối được VPS. Lượt chạy sau sẽ thử lại.');
-      Utilities.sleep(1000 * (attempt + 1)); continue;
+      Utilities.sleep(1000 * (attempt + 1));
+      continue;
     }
     const code = response.getResponseCode();
     if (code === 200) return response;
-    if ((code === 429 || code >= 500) && attempt < 2) { Utilities.sleep(1000 * (attempt + 1)); continue; }
-    throw new Error('API sao lưu trả HTTP ' + code + '. HTTP 409: kiểm tra database/cursor trước khi đặt lại. HTTP 401: kiểm tra khóa.');
+    if ((code === 429 || code >= 500) && attempt < 2) {
+      Utilities.sleep(1000 * (attempt + 1));
+      continue;
+    }
+    throw new Error('API sao lưu trả HTTP ' + code + '. HTTP 409: kiểm tra database/cursor. HTTP 401: kiểm tra khóa.');
   }
 }
 
@@ -75,7 +182,8 @@ function checkedPage_(page, after) {
       if (!Number.isSafeInteger(id) || id <= previous || id > page.snapshot_id || ids.has(id)
           || row[0] !== String(id) || row.length !== rows[0].length)
         throw new Error('ID hoặc cấu trúc bản ghi CSV không hợp lệ.');
-      previous = id; ids.add(id);
+      previous = id;
+      ids.add(id);
     });
     return {item, rows};
   });
@@ -96,10 +204,18 @@ function friendlyFolderName_(device) {
     if (typeof overrides[device] !== 'string' || !overrides[device].trim()) throw new Error('Tên thư mục tùy chọn không hợp lệ.');
     return overrides[device].trim().replace(/[\/\\]/g, '-').slice(0, 100);
   }
-  if (device === 'backup_test_drive') return 'Thử nghiệm sao lưu';
-  const number = device.match(/(?:^|[_-])(\d+)$/);
-  if (number) return 'Trạm tưới ' + number[1].padStart(2, '0');
-  return 'Trạm tưới ' + device.replace(/^stm32[_-]?/i, '').replace(/[_-]+/g, ' ');
+  
+  // Tên thư mục trực quan, rõ ràng cho từng thiết bị
+  const defaultNames = {
+    'stm32_hvnn_test_01': 'Hệ thống tưới tự động ( Vườn )',
+    'stm32_vnn_test_01': 'Thiết bị test 01',
+    'stm32_01': 'Thiết bị stm32_01',
+    'backup_test_drive': 'Thử nghiệm sao lưu'
+  };
+  if (defaultNames[device]) return defaultNames[device];
+
+  const clean = device.replace(/^stm32[_-]?/i, '').replace(/[_-]+/g, ' ').trim();
+  return 'Thiết bị ' + (clean ? clean.toUpperCase() : device);
 }
 
 function folderDevice_(folder) {
@@ -112,8 +228,13 @@ function nameDeviceFolder_(root, folder, device) {
   const matches = root.getFoldersByName(desired);
   while (matches.hasNext()) {
     const other = matches.next();
-    if (other.getId() !== folder.getId())
-      throw new Error('Tên thư mục "' + desired + '" đang được dùng. Đặt tên riêng qua DEVICE_FOLDER_NAMES để tránh gộp nhầm thiết bị.');
+    if (other.getId() !== folder.getId()) {
+      if (!folderDevice_(other)) {
+        const old = other.getDescription() || '';
+        other.setDescription((old ? old + '\n' : '') + 'tomato-backup-device=' + device);
+      }
+      return other;
+    }
   }
   if (folderDevice_(folder) && folderDevice_(folder) !== device) throw new Error('Thư mục đang thuộc thiết bị khác.');
   if (!folderDevice_(folder)) {
@@ -142,20 +263,37 @@ function deviceFolder_(root, device) {
   while (all.hasNext()) {
     const folder = all.next();
     if (folderDevice_(folder) === device) {
-      if (existing) throw new Error('Có nhiều thư mục cùng mã thiết bị; cần kiểm tra Drive.');
       existing = folder;
+      break;
     }
   }
-  if (existing) return existing;
+  
+  const desired = friendlyFolderName_(device);
+
+  if (existing) {
+    if (existing.getName() !== desired) {
+      existing.setName(desired);
+      console.log('🔄 Đã cập nhật tên thư mục thành: "' + desired + '"');
+    }
+    return existing;
+  }
+
   const legacy = root.getFoldersByName(legacyFolderName_(device));
   if (legacy.hasNext()) {
     const folder = legacy.next();
-    if (legacy.hasNext()) throw new Error('Có thư mục thiết bị trùng tên; cần kiểm tra Drive.');
     return nameDeviceFolder_(root, folder, device);
   }
-  const desired = friendlyFolderName_(device);
-  if (root.getFoldersByName(desired).hasNext())
-    throw new Error('Tên thư mục "' + desired + '" đang được dùng. Đặt tên riêng qua DEVICE_FOLDER_NAMES.');
+  
+  const byName = root.getFoldersByName(desired);
+  if (byName.hasNext()) {
+    const folder = byName.next();
+    if (!folderDevice_(folder)) {
+      const old = folder.getDescription() || '';
+      folder.setDescription((old ? old + '\n' : '') + 'tomato-backup-device=' + device);
+    }
+    return folder;
+  }
+  
   return nameDeviceFolder_(root, root.createFolder(desired), device);
 }
 
@@ -165,7 +303,7 @@ function saveGroup_(root, group) {
   let file = null, stored = [incoming[0]];
   if (files.hasNext()) {
     file = files.next();
-    if (files.hasNext()) throw new Error('Có file CSV trùng tên; cần kiểm tra Drive.');
+    if (files.hasNext()) throw new Error('Có file CSV trùng tên trong thư mục ' + folder.getName() + '; cần kiểm tra Drive.');
     stored = csvRows_(file.getBlob().getBytes());
     if (!stored.length || JSON.stringify(stored[0]) !== JSON.stringify(incoming[0]))
       throw new Error('Cấu trúc file CSV trên Drive đã thay đổi; không ghi đè.');
@@ -186,19 +324,21 @@ function saveGroup_(root, group) {
   });
   const merged = [incoming[0], ...Array.from(byId).sort((a, b) => a[0] - b[0]).map(pair => pair[1])];
   const text = csvText_(merged), blob = Utilities.newBlob(text, 'text/csv', item.filename);
-  if (blob.getBytes().length > 8 * 1024 * 1024) throw new Error('CSV trên 8 MB; cần chia nhỏ file. Con trỏ chưa được cập nhật.');
+  if (blob.getBytes().length > MAX_CSV_SIZE_BYTES) {
+    throw new Error('CSV vượt quá giới hạn ' + Math.round(MAX_CSV_SIZE_BYTES / (1024 * 1024)) + ' MB; cần chia nhỏ file.');
+  }
   if (!file) file = folder.createFile(blob);
   else if (added) file.setContent(text);
   const expected = digest_(stripBomBytes_(blob.getBytes()));
   if (digest_(stripBomBytes_(file.getBlob().getBytes())) !== expected)
     throw new Error('Kiểm tra file Drive thất bại; con trỏ chưa được cập nhật.');
-  file.setDescription('Ngày Việt Nam: ' + item.day + '; số bản ghi: ' + byId.size
-    + '; SHA256 không BOM: ' + expected + '; cập nhật: ' + new Date().toISOString());
+  file.setDescription('Thiết bị: ' + item.device_id + '; Ngày: ' + item.day + '; Số bản ghi: ' + byId.size
+    + '; SHA256 không BOM: ' + expected + '; Cập nhật: ' + new Date().toISOString());
   return added;
 }
 
-/** Advance the cursor only after every group is saved and verified.
- * Replaying a failed page deduplicates IDs against the actual CSV on Drive.
+/**
+ * Đồng bộ gia tăng telemetry vào các thư mục con theo thiết bị trên Google Drive.
  */
 function backupIncremental() {
   const lock = LockService.getScriptLock();
@@ -209,7 +349,7 @@ function backupIncremental() {
     let cursor = raw ? JSON.parse(raw) : {version: 2, base: c.base, folder: c.folder, after: 0};
     if (cursor.version !== 2 || cursor.base !== c.base || cursor.folder !== c.folder
         || !Number.isSafeInteger(cursor.after) || cursor.after < 0)
-      throw new Error('Cursor thuộc API/thư mục khác hoặc không hợp lệ. Kiểm tra trước khi xóa BACKUP_CURSOR_V2 để lấy lại từ đầu.');
+      throw new Error('Cursor không hợp lệ. Hãy chạy hàm "datLaiCursorTuDau" để đồng bộ lại từ đầu.');
     const root = DriveApp.getFolderById(c.folder), started = Date.now();
     if (props.getProperty('FOLDER_NAMING_V3') !== c.folder) {
       renameLegacyFolders_(root);
@@ -218,13 +358,13 @@ function backupIncremental() {
     let snapshot = null, saved = 0;
     for (let n = 0; n < 12; n++) {
       if (Date.now() - started > 240000) break;
-      const path = '/drive-backup/changes?after_id=' + cursor.after + (snapshot === null ? '' : '&snapshot_id=' + snapshot);
+      const path = '/drive-backup/changes?after_id=' + cursor.after + (snapshot === null ? '' : '&snapshot_id=' + snapshot) + '&limit=1000';
       const page = JSON.parse(fetch_(c, path).getContentText('UTF-8'));
       if (snapshot !== null && page.snapshot_id !== snapshot) throw new Error('Snapshot thay đổi giữa các trang.');
       const groups = checkedPage_(page, cursor.after);
       snapshot = page.snapshot_id;
       for (const group of groups) {
-        if (Date.now() - started > 240000) throw new Error('Hết thời gian lượt này; lượt sau tiếp tục trang chưa xong.');
+        if (Date.now() - started > 240000) throw new Error('Hết thời gian lượt này; lượt sau tiếp tục.');
         saved += saveGroup_(root, group);
       }
       cursor.after = page.next_id;
@@ -232,13 +372,24 @@ function backupIncremental() {
       props.setProperty('LAST_SUCCESS_AT', new Date().toISOString());
       if (!page.has_more) break;
     }
-    console.log('Sao lưu xong lượt này: thêm ' + saved + ' bản ghi; đã lưu đến ID ' + cursor.after + '.');
+    if (saved === 0) {
+      console.log('ℹ️ Lượt này thêm 0 bản ghi mới vì con trỏ đã ở bản ghi mới nhất (ID ' + cursor.after + ').');
+    } else {
+      console.log('✅ Sao lưu xong lượt này: Thêm ' + saved + ' bản ghi mới; Đã lưu đến ID ' + cursor.after + '.');
+    }
   } finally { lock.releaseLock(); }
 }
 
-function backupNow() { backupIncremental(); }
+/**
+ * Bấm chạy hàm này để chạy ngay sao lưu lập tức và tạo thư mục trên Drive.
+ */
+function backupNow() {
+  backupIncremental();
+}
 
-/** Rename existing script-created folders without downloading telemetry again. */
+/**
+ * Đổi tên lại các thư mục cũ nếu có mà không tải lại dữ liệu.
+ */
 function renameBackupFolders() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) throw new Error('Một lượt sao lưu khác đang chạy.');
@@ -249,16 +400,21 @@ function renameBackupFolders() {
     console.log('Đã đổi tên ' + count + ' thư mục sao lưu.');
   } finally { lock.releaseLock(); }
 }
-// Existing hourly/daily schedules work until replaced by installBackupTriggers.
-function backupDaily() { backupIncremental(); }
 
+function backupDaily() {
+  backupIncremental();
+}
+
+/**
+ * Bấm chạy hàm này để cài đặt kích hoạt tự động đồng bộ mỗi 15 phút.
+ */
 function installBackupTriggers() {
   const c = config_(), props = PropertiesService.getScriptProperties();
   const state = JSON.parse(props.getProperty(BACKUP_CURSOR_KEY) || 'null');
   if (!state || state.base !== c.base || state.folder !== c.folder)
-    throw new Error('Hãy chạy backupNow và kiểm tra file Drive trước khi cài lịch.');
+    throw new Error('Hãy chọn hàm "backupNow" và bấm "Chạy" trước để kiểm tra Drive trước khi cài lịch.');
   ScriptApp.getProjectTriggers().filter(t => ['backupDaily', 'backupIncremental'].includes(t.getHandlerFunction()))
     .forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('backupIncremental').timeBased().everyMinutes(15).create();
-  console.log('Đã cài một lịch sao lưu mỗi 15 phút.');
+  console.log('✅ Đã cài đặt tự động sao lưu mỗi 15 phút lên Google Drive!');
 }

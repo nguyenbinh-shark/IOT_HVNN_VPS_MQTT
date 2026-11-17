@@ -12,6 +12,7 @@ import {
   Gauge,
   HardDrive,
   Lock,
+  Maximize2,
   Power,
   RefreshCw,
   Search,
@@ -38,6 +39,7 @@ interface QuickSummaryModalProps {
   config: SystemConfig;
   absenceText?: string | null;
   wateringCount?: number;
+  todayWateringCount?: number;
   onClose: () => void;
 }
 
@@ -51,6 +53,7 @@ export function QuickSummaryModal({
   config,
   absenceText,
   wateringCount,
+  todayWateringCount,
   onClose,
 }: QuickSummaryModalProps) {
   if (!open) return null;
@@ -110,8 +113,20 @@ export function QuickSummaryModal({
             <div className="text-xs space-y-1.5 flex-1">
               <div className="summary-heading font-bold text-sm flex flex-wrap items-center justify-between gap-2">
                 <span>{absenceText ? `Báo cáo trong ${absenceText} bạn không truy cập` : "Báo cáo tổng hợp tình trạng hệ thống"}</span>
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                  {wateringCount != null && wateringCount > 0 ? `Đã tưới ${wateringCount} lượt` : "Không có lượt tưới mới"}
+                <span
+                  className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                    wateringCount != null && wateringCount > 0
+                      ? "bg-emerald-100 text-emerald-800"
+                      : todayWateringCount != null && todayWateringCount > 0
+                        ? "bg-emerald-100 text-emerald-800"
+                        : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {wateringCount != null && wateringCount > 0
+                    ? `Đã tưới ${wateringCount} lượt`
+                    : todayWateringCount != null && todayWateringCount > 0
+                      ? `Hôm nay: ${todayWateringCount} lượt tưới`
+                      : "Không có lượt tưới mới"}
                 </span>
               </div>
               <p className="summary-copy leading-7">
@@ -431,11 +446,34 @@ interface SensorInfoModalProps {
   sample: TelemetrySample | null;
   config: SystemConfig;
   onClose: () => void;
-  onOpenConfig: () => void;
+  onOpenConfig?: () => void;
+  onUpdatePotRate?: (potCode: string, rateLph: number) => void;
+  onOpenChart?: (metric: "soil" | "climate" | "water" | "pump") => void;
 }
 
-export function SensorInfoModal({ sensor, sample, config, onClose, onOpenConfig }: SensorInfoModalProps) {
+export function SensorInfoModal({
+  sensor,
+  sample,
+  config,
+  onClose,
+  onOpenConfig,
+  onUpdatePotRate,
+  onOpenChart,
+}: SensorInfoModalProps) {
   if (!sensor) return null;
+
+  const [dripRateInput, setDripRateInput] = useState<string>(() => {
+    if (sensor.kind === "drip") {
+      return String(config.potDripRateLph?.[sensor.potCode] ?? 2);
+    }
+    return "2";
+  });
+
+  useEffect(() => {
+    if (sensor.kind === "drip") {
+      setDripRateInput(String(config.potDripRateLph?.[sensor.potCode] ?? 2));
+    }
+  }, [sensor, config.potDripRateLph]);
 
   let title = "";
   let hardware = "";
@@ -443,7 +481,20 @@ export function SensorInfoModal({ sensor, sample, config, onClose, onOpenConfig 
   let rows: { label: string; value: string }[] = [];
   let note = "";
 
-  if (sensor.kind === "soil") {
+  if (sensor.kind === "drip") {
+    const potCode = sensor.potCode;
+    const currentRate = config.potDripRateLph?.[potCode] ?? 2;
+    const rowLabel = formatRowName(sensor.row);
+
+    title = `Đầu nhỏ giọt Chậu ${potCode}`;
+    hardware = `Đầu nhỏ giọt tại cây Chậu ${potCode} (${rowLabel})`;
+    icon = <Droplets className="w-5 h-5 text-sky-600" />;
+    rows = [
+      { label: "Vị trí", value: `Chậu ${potCode} • ${rowLabel}` },
+      { label: "Lưu lượng hiện tại", value: `${currentRate} Lít/giờ` },
+    ];
+    note = "Bạn có thể đo bằng ống đong thực tế và nhập trực tiếp con số L/h bên dưới. Hệ thống sẽ tự cộng dồn lưu lượng 4 chậu của hàng để tính nước tưới.";
+  } else if (sensor.kind === "soil") {
     const val = sample?.soil_pct[sensor.index] ?? null;
     const rowIdx = sensor.row === 2 ? 0 : 1;
     const low = config.low[rowIdx];
@@ -479,16 +530,20 @@ export function SensorInfoModal({ sensor, sample, config, onClose, onOpenConfig 
         ? `Mở ${config.row1DurationSec} giây`
         : `${config.targetL[sensor.row - 1]} Lít`;
 
-    title = `Cảm biến lưu lượng ${rowLabel}`;
-    hardware = 'YF-S201 (1/2") — Đếm xung qua ngắt STM32';
+    const potRates = config.potDripRateLph ?? {};
+    const rowLetter = sensor.row === 1 ? "A" : sensor.row === 2 ? "B" : "C";
+    const totalRowLph = [1, 2, 3, 4].reduce((sum, p) => sum + (potRates[`${rowLetter}-${p}`] ?? 2), 0);
+
+    title = `Định mức tưới nhỏ giọt ${rowLabel}`;
+    hardware = `Tưới nhỏ giọt 4 chậu (${rowLabel}-1..4) • Tổng ${totalRowLph} L/h`;
     icon = <Gauge className="w-5 h-5 text-sky-700" />;
     rows = [
-      { label: "Lưu lượng tức thời", value: rowData?.flow_lpm != null ? `${rowData.flow_lpm.toFixed(1)} L/phút` : "0.0 L/phút" },
+      { label: "Tổng lưu lượng cả hàng", value: `${totalRowLph} Lít/giờ (~${(totalRowLph / 60).toFixed(2)} L/phút)` },
       { label: "Tổng nước hôm nay", value: rowData ? `${rowData.daily_l.toFixed(2)} Lít` : "0.00 Lít" },
       { label: "Trạng thái van nhánh", value: rowData?.valve ? "Đang MỞ" : "Đang ĐÓNG" },
       { label: "Định lượng / Giới hạn", value: `${modeDesc} • Tối đa ${config.maxSeconds[sensor.row - 1]}s` },
     ];
-    note = "Ngoài định lượng thể tích, YF-S201 giúp phát hiện mất dòng chảy khi van mở (tắc ống/hết nước) hoặc rò van khi đóng.";
+    note = "Bạn có thể bấm trực tiếp vào từng đầu nhỏ giọt trên sơ đồ để chỉnh riêng lưu lượng L/h của từng chậu.";
   } else {
     title = "Cảm biến không khí tại vườn";
     hardware = "Nhiệt độ & Độ ẩm không khí (vỏ che ngang tán cây)";
@@ -531,25 +586,82 @@ export function SensorInfoModal({ sensor, sample, config, onClose, onOpenConfig 
             ))}
           </div>
 
+          {sensor.kind === "drip" && (
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <label className="block">
+                <span className="text-[11px] font-bold text-slate-700 block">
+                  Nhập lưu lượng đo thực tế của đầu nhỏ giọt này (Lít/giờ - L/h):
+                </span>
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.1"
+                    max="50"
+                    value={dripRateInput}
+                    onChange={(e) => setDripRateInput(e.target.value)}
+                    className="flex-1 px-3 py-1.5 text-sm rounded-lg border border-slate-300 bg-white font-bold text-emerald-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    placeholder="Ví dụ: 2.0"
+                  />
+                  <span className="text-xs font-semibold text-slate-500">L/h</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const val = parseFloat(dripRateInput);
+                      if (!Number.isNaN(val) && val > 0 && onUpdatePotRate) {
+                        onUpdatePotRate(sensor.potCode, val);
+                        onClose();
+                      }
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs"
+                  >
+                    Lưu
+                  </button>
+                </div>
+              </label>
+            </div>
+          )}
+
           <p className="text-[11px] text-slate-600 bg-emerald-50/70 border border-emerald-200/80 rounded-xl px-3.5 py-2.5 leading-relaxed">
             {note}
           </p>
 
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenConfig();
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold"
-            >
-              <Sliders className="w-3.5 h-3.5" /> Chỉnh thông số
-            </button>
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            {onOpenChart && sensor.kind !== "drip" && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  const m =
+                    sensor.kind === "sht31"
+                      ? "climate"
+                      : sensor.kind === "soil"
+                        ? "soil"
+                        : "water";
+                  onOpenChart(m);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition-colors shadow-xs"
+                title="Mở biểu đồ to chi tiết để xem đầy đủ tất cả các thông số"
+              >
+                <Maximize2 className="w-3.5 h-3.5" /> Xem biểu đồ to chi tiết
+              </button>
+            )}
+            {sensor.kind !== "drip" && onOpenConfig && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenConfig();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold"
+              >
+                <Sliders className="w-3.5 h-3.5" /> Chỉnh thông số
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold"
+              className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold"
             >
               Đóng
             </button>

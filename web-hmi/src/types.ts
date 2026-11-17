@@ -1,10 +1,10 @@
 export type AppMode = "demo" | "live";
 export type ControlMode = "auto" | "manual";
-export type TabId = "overview" | "logs" | "config";
+export type TabId = "overview" | "logs" | "config" | "guide";
 export type DeviceStatus = "online" | "offline" | "waiting";
 export type Row1StopMode = "volume" | "duration";
 export type RowMode = "idle" | "manual" | "auto" | "soaking" | "fault_locked";
-export type CommandAction = "start" | "stop" | "pump_on" | "pump_off" | "estop" | "clear_fault" | "sync_rtc" | "set_mode";
+export type CommandAction = "start" | "stop" | "pump_on" | "pump_off" | "estop" | "clear_fault" | "sync_rtc" | "set_mode" | "reset_water";
 
 export interface RowTelemetry {
   id: 1 | 2 | 3;
@@ -40,6 +40,18 @@ export interface IrrigationEvent {
   type: string;
   liters: number | null;
   reason?: string;
+  performer_name?: string | null;
+}
+
+export interface MqttMessageLog {
+  id: number;
+  topic: string;
+  payload: string;
+  payload_bytes: number;
+  truncated: boolean;
+  qos: number;
+  retained: boolean;
+  received_at: string;
 }
 
 export interface AlertItem {
@@ -54,11 +66,24 @@ export interface AlertItem {
 export interface CommandRecord {
   id: string | number;
   device_id: string;
+  performer_id?: string | null;
+  performer_name?: string | null;
   action: CommandAction | string;
   row?: number | null;
+  params?: Record<string, unknown> | string | null;
   status: "pending" | "published" | "acked" | "failed" | "expired" | string;
   created_at: string;
   executed_at?: string | null;
+}
+
+export interface UserHistoryRecord {
+  id: string | number;
+  device_id?: string | null;
+  performer_id?: string | null;
+  performer_name?: string | null;
+  event_type: string;
+  description: string;
+  timestamp: string;
 }
 
 export interface DeviceInfo {
@@ -94,6 +119,8 @@ export interface SystemConfig {
   floatLowLevel: boolean;
   /** Hiệu chuẩn cảm biến lưu lượng YF-S201 (số xung / Lít) cho 3 hàng */
   flowCalPulsesPerL: [number, number, number];
+  /** Định mức lưu lượng đo được tại từng đầu nhỏ giọt của 12 chậu (Lít/giờ - L/h) */
+  potDripRateLph: Record<string, number>;
   /** Độ trễ kiểm tra mất dòng chảy khi van mở (giây) để tránh báo giả lúc bơm mới mồi */
   noFlowDelaySec: number;
 }
@@ -115,6 +142,11 @@ export const DEFAULT_CONFIG: SystemConfig = {
   soilWet: [1250, 1250, 1250, 1250],
   floatLowLevel: true,
   flowCalPulsesPerL: [450, 450, 450],
+  potDripRateLph: {
+    "A-1": 2, "A-2": 2, "A-3": 2, "A-4": 2,
+    "B-1": 2, "B-2": 2, "B-3": 2, "B-4": 2,
+    "C-1": 2, "C-2": 2, "C-3": 2, "C-4": 2,
+  },
   noFlowDelaySec: 5,
 };
 
@@ -149,6 +181,11 @@ export const EVENT_META: Record<string, EventMeta> = {
     label: "Tắt bơm thủ công",
     level: "info",
     hint: "Người vận hành đã ngắt bơm 12V từ sơ đồ.",
+  },
+  reset_water: {
+    label: "Đặt lại lượng nước (Reset)",
+    level: "info",
+    hint: "Bộ đếm lượng nước tưới hôm nay đã được đặt lại về 0 Lít.",
   },
   target_volume: {
     label: "Đạt đủ lượng nước đặt",
@@ -236,7 +273,7 @@ export const ROLE_META: Record<
     label: "Khách (Guest)",
     shortLabel: "Guest",
     badgeCls: "bg-slate-100 text-slate-700 border-slate-300",
-    description: "Chỉ xem trạng thái sơ đồ, cảm biến, biểu đồ, nhật ký và dự báo thời tiết.",
+    description: "Chỉ xem màn hình giám sát (sơ đồ thủy lực, cảm biến 12 chậu, biểu đồ và thời tiết).",
   },
 };
 
@@ -257,6 +294,7 @@ export interface UserAccount {
 export type SelectedSensor =
   | { kind: "soil"; index: 0 | 1 | 2 | 3; row: 2 | 3; pot: 1 | 3 }
   | { kind: "flow"; row: 1 | 2 | 3 }
+  | { kind: "drip"; row: 1 | 2 | 3; pot: 1 | 2 | 3 | 4; potCode: string }
   | { kind: "sht31" };
 
 export const ROW_LETTER: Record<1 | 2 | 3, "A" | "B" | "C"> = {

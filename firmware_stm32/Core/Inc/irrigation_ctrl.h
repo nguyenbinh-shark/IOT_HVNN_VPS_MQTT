@@ -96,6 +96,7 @@ typedef struct {
     uint16_t soilWet[4];             /* Calibration wet raw ADC [B-1, B-3, C-1, C-3] (e.g. 1250) */
     bool     floatLowLevel;          /* true: LOW level on float sensor = tank empty */
     uint16_t flowCalPulsesPerL[3];   /* Flow meter pulses per liter [A, B, C] (e.g. 450) */
+    float    manualFlowLpm[3];       /* Manual estimated flow rate in L/min [A, B, C] (e.g. [1.8, 1.8, 1.8]) */
     uint16_t noFlowDelaySec;         /* Delay before no-flow alarm in seconds (e.g. 5) */
 } irrigation_config_t;
 
