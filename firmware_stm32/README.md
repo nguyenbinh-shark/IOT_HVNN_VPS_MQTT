@@ -27,6 +27,12 @@
 | **PB9** | GPIO Output | Rơ-le Van điện từ Hàng 3 (V3) | Mức HIGH = Mở van, LOW = Đóng van |
 | **PA11** | USB_OTG_FS_DM | Cổng Micro-USB (D-) | USB CDC Virtual COM / DFU Bootloader |
 | **PA12** | USB_OTG_FS_DP | Cổng Micro-USB (D+) | USB CDC Virtual COM / DFU Bootloader |
+| **PA13** | SYS_JTMS-SWDIO | ESP32 GPIO18 (`SWDIO`) | Nạp firmware & debug STM32 qua SWD từ xa |
+| **PA14** | SYS_JTCK-SWCLK | ESP32 GPIO19 (`SWCLK`) | Xung nhịp SWD từ ESP32 |
+| **PA4** | GPIO Output (`PING_ESP32`) | ESP32 GPIO25 (`STM32_STATUS`) | `LOW` = bình thường; kéo `HIGH` liên tục khi EC600N retry `30s` lần đầu thất bại (chờ ESP32 gửi xung reset) |
+| **PA5** | GPIO EXTI9_5 Rising (`ESP32_STATUS`, Pulldown) | ESP32 GPIO26 (`PING_STM32`) | Nhận xung `HIGH` từ ESP32 để kích hoạt reset phần cứng modem EC600N (cooldown `1000ms`) |
+| **PA6** | GPIO Output Open-Drain (`ESP32_RESET`) | ESP32 `EN` | Giữ `HIGH` ở chế độ bình thường (chỉ dùng kéo `LOW` `80ms` khi gọi `esp32_link_trigger_esp32_reset()`) |
+| **PA8** | GPIO Output Pull-Up (`EC600N_RESET`) | EC600N `RESET_N` (qua IC đệm 3.3V→1.8V) | Mức nghỉ `HIGH`; kéo `LOW` `250ms` để reset cứng modem EC600N rồi re-init driver |
 | **PC13** | GPIO Output | LED Tích hợp trên board | Heartbeat LED (nhấp nháy 1s/lần) |
 | **PC14** | RCC_OSC32_IN | Thạch anh LSE 32.768kHz | Bộ dao động ngoài chính xác cho RTC phần cứng |
 | **PC15** | RCC_OSC32_OUT | Thạch anh LSE 32.768kHz | Bộ dao động ngoài chính xác cho RTC phần cứng |
@@ -177,6 +183,10 @@ Firmware tuân thủ 100% tài liệu quy chuẩn tích hợp MQTT tại `docs/R
    * Định kỳ 30 giây gửi 1 gói dữ liệu cảm biến tổng hợp lên broker.
 4. **Xử lý Khởi động lại nóng (Hot-Reboot Idempotence):**
    * Khi STM32 bị reset nhưng module EC600N vẫn đang có nguồn, driver tự động phát hiện PDP context đang hoạt động để bỏ qua bước cấu hình lại APN, đồng thời gửi lệnh `AT+QMTCLOSE=1` dọn sạch socket cũ trước khi mở socket mới, giúp hệ thống kết nối lại trong vòng chưa đầy 3 giây.
+5. **Tự động Reconnect & Điều khiển Reset EC600N qua ESP32 (`esp32_link.c`, `ec600n.c`):**
+   * Khi mất sóng hoặc rớt MQTT (`EC600N_STATE_DISCONNECTED`), driver tự động thử kết nối lại liên tục không ngừng theo chuỗi backoff **`2s → 5s → 10s → 30s`** rồi **lặp vô hạn ở mốc `30s`** (cấu hình tại [ec600n_config.h](Drivers/EC600N/Inc/ec600n_config.h)).
+   * Ngay khi **lần thử `30s` đầu tiên thất bại** (hoặc rơi vào `EC600N_STATE_ERROR`), STM32 kéo chân **`PING_ESP32` (`PA4`) lên `HIGH` liên tục** (`EC600N_NeedsResetAlert() == true`) để báo sang ESP32 (`GPIO25`) biết EC600N đang cần reset. Khi EC600N kết nối lại thành công (`READY`), cờ tự động xóa về `LOW`.
+   * Khi ESP32 gửi xung **`HIGH` 1 lần** sang chân **`ESP32_STATUS` (`PA5`, ngắt `EXTI9_5`)**, STM32 lập tức tạo xung reset active-LOW **`250ms`** trên **`EC600N_RESET` (`PA8`)** (qua IC đệm 3.3V→1.8V), xóa cảnh báo trên `PA4` và khởi tạo lại toàn bộ module EC600N (`EC600N_Init()`). Không có cơ chế tự động reset chéo giữa ESP32 và STM32.
 
 ---
 

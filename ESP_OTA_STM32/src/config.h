@@ -12,7 +12,12 @@
 #ifndef WIFI_PASSWORD
 #define WIFI_PASSWORD             "khongconuocmam"
 #endif
-#define WIFI_RETRY_INTERVAL_MS    10000   // re-issue WiFi.begin() if still down
+#define WIFI_RETRY_INTERVAL_MS    1000    // retry WiFi every 1 s when disconnected
+#define WIFI_CONNECT_TIMEOUT_MS   5000    // safety timeout for an in-progress WiFi attempt
+
+// ---- SoftAP (always-available lightweight setup portal at 192.168.4.1) ----
+#define AP_SSID                   "ESP32-SWD-Setup"
+#define AP_PASSWORD               "12345678"   // >= 8 chars; "" for open AP
 
 // ---- MQTTS (from mqtt.md) --------------------------------------------------
 #define ESP32_MQTT_CLIENT_IDX     1       /* Client index 1 */
@@ -26,8 +31,7 @@
 #define EC600N_MQTT_VERSION       4       /* 4 = MQTT 3.1.1 */
 #define EC600N_MQTT_SSL_ENABLE    1       /* 1 = Enable SSL for MQTT client */
 
-#define MQTT_BACKOFF_MIN_MS       2000
-#define MQTT_BACKOFF_MAX_MS       60000
+#define MQTT_RETRY_INTERVAL_MS    1000    // retry MQTTS every 1 s when disconnected
 #define MQTT_TLS_HANDSHAKE_SEC    10
 
 // 1 = skip broker certificate validation (debug only). 0 = verify against
@@ -62,9 +66,12 @@
 #define SWD_PIN_SWCLK             19      // -> STM32 PA14
 #define STM32_NRST_PIN            21      // -> STM32 NRST (-1 = not wired)
 
-#define EC600N_RST_PIN            22      // -> EC600N RST (-1 = not wired)
-#define EC600N_RST_ACTIVE_LEVEL   HIGH    // HIGH when driven via NPN transistor
-#define EC600N_RST_PULSE_MS       500
+// ---- STM32 <-> ESP32 Control Signals (no blink ping) -----------------------
+#define PING_STM32                26      // ESP32 -> STM32 PA5: 1x HIGH pulse = reset EC600N
+#define STM32_STATUS              25      // STM32 PA4 -> ESP32: HIGH = waiting EC600N reset
+#define PING_EC_RESET_PULSE_MS    300     // HIGH pulse width sent on PING_STM32
+#define PING_DEBOUNCE_MS          50      // debounce for STM32_STATUS level
+#define STM32_NRST_PULSE_MS       50      // hardware NRST low pulse width
 
 // ---- Target: STM32F401RCT6 -------------------------------------------------
 #define STM32_FLASH_BASE          0x08000000UL

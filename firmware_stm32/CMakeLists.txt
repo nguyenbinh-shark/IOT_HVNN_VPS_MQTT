@@ -52,6 +52,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/irrigation_ctrl.c
     Core/Src/aht30.c
     Core/Src/console_cli.c
+    Core/Src/esp32_link.c
 )
 
 # Add include paths

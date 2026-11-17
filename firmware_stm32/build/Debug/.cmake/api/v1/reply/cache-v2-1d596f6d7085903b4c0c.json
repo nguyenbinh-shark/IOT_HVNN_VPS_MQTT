@@ -1195,10 +1195,10 @@
 			[
 				{
 					"name" : "HELPSTRING",
-					"value" : "The CMake toolchain file"
+					"value" : "No help, variable specified on the command line."
 				}
 			],
-			"type" : "FILEPATH",
+			"type" : "UNINITIALIZED",
 			"value" : "D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/cmake/gcc-arm-none-eabi.cmake"
 		},
 		{

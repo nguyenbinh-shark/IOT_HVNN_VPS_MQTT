@@ -54,6 +54,10 @@ void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOA, PING_ESP32_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOA, ESP32_RESET_Pin|EC600N_RESET_Pin, GPIO_PIN_SET);
+
+  /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOB, motor_Pin|valve1_Pin|valve2_Pin|valve3_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin : LED_MCU_Pin */
@@ -62,6 +66,33 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(LED_MCU_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : PING_ESP32_Pin */
+  GPIO_InitStruct.Pin = PING_ESP32_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(PING_ESP32_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : ESP32_STATUS_Pin */
+  GPIO_InitStruct.Pin = ESP32_STATUS_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+  HAL_GPIO_Init(ESP32_STATUS_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : ESP32_RESET_Pin */
+  GPIO_InitStruct.Pin = ESP32_RESET_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_OD;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(ESP32_RESET_GPIO_Port, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : EC600N_RESET_Pin */
+  GPIO_InitStruct.Pin = EC600N_RESET_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(EC600N_RESET_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pins : motor_Pin valve1_Pin valve2_Pin valve3_Pin */
   GPIO_InitStruct.Pin = motor_Pin|valve1_Pin|valve2_Pin|valve3_Pin;

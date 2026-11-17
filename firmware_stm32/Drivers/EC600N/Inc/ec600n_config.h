@@ -100,11 +100,11 @@ extern "C" {
 #define EC600N_MQTT_SUB_TIMEOUT_MS      5000    /* Timeout waiting for +QMTSUB: 1,1,0,0 */
 
 /* -------------------------------------------------------------------------- */
-/* Reconnect Backoff Delays (Section 15: 2s, 5s, 10s, 30s, 60s)               */
+/* Reconnect Backoff Delays (2s, 5s, 10s, 30s -> repeat 30s infinitely)       */
 /* -------------------------------------------------------------------------- */
-#define EC600N_RECONNECT_STEPS          5
+#define EC600N_RECONNECT_STEPS          4
 static const uint32_t c_ec600n_reconnect_delays[EC600N_RECONNECT_STEPS] = {
-    2000, 5000, 10000, 30000, 60000
+    2000, 5000, 10000, 30000
 };
 
 #ifdef __cplusplus

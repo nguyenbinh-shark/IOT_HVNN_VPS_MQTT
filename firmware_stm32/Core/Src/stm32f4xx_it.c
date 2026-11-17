@@ -258,5 +258,8 @@ void DMA2_Stream7_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
-
+void EXTI9_5_IRQHandler(void)
+{
+  HAL_GPIO_EXTI_IRQHandler(ESP32_STATUS_Pin);
+}
 /* USER CODE END 1 */

@@ -1,6 +1,6 @@
 // ESP32-WROOM-32D -> STM32F401RCT6 remote SWD programmer.
 //
-//  * WiFi STA only (no AP, no web server, no web UI)
+//  * WiFi STA + lightweight SoftAP config portal (192.168.4.1 / STA IP)
 //  * MQTTS commands (topics in mqtt.md / config.h)
 //  * .bin download over HTTP/HTTPS into LittleFS
 //  * SWD flashing in a dedicated FreeRTOS worker task fed by a queue
@@ -13,6 +13,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 
+#include "app_config.h"
 #include "config.h"
 #include "stm32_flash.h"
 #include "swd.h"
@@ -20,6 +21,7 @@
 // ---------------------------------------------------------------------------
 // Shared state
 
+static AppConfig         g_cfg;
 static volatile bool     g_wifiUp = false;
 static volatile bool     g_mqttUp = false;
 static volatile uint32_t g_wifiPulseUntil = 0;
@@ -37,14 +39,31 @@ static QueueHandle_t g_jobQueue;
 static QueueHandle_t g_statusQueue;
 #define STATUS_LEN 192
 
+static WiFiClient       g_mqttPlain;
 static WiFiClientSecure g_mqttNet;
-static PubSubClient     g_mqtt(g_mqttNet);
+static PubSubClient     g_mqtt;
 
 static uint32_t g_lastWifiAttempt = 0;
-static uint32_t g_mqttBackoff = MQTT_BACKOFF_MIN_MS;
+static uint32_t g_wifiNextAttempt = 0;
+static volatile bool g_wifiConnecting = false;
 static uint32_t g_mqttNextAttempt = 0;
-static uint32_t g_ecResetUntil = 0;
+static uint32_t g_stm32ResetUntil = 0;
 static uint32_t g_restartAt = 0;
+static uint32_t g_pingPulseUntil = 0;
+static bool     g_stm32ResetNeeded = false;
+
+static void statusf(const char* fmt, ...);
+
+static void triggerEc600nResetPulse() {
+#if PING_STM32 >= 0
+  digitalWrite(PING_STM32, HIGH);
+  uint32_t until = millis() + PING_EC_RESET_PULSE_MS;
+  if (until == 0) until = 1;
+  g_pingPulseUntil = until;
+  statusf("reset ec600n: HIGH %d ms on PING_STM32 (GPIO%d)",
+          PING_EC_RESET_PULSE_MS, PING_STM32);
+#endif
+}
 
 // ---------------------------------------------------------------------------
 // Status: Serial log + queued for MQTT publish (published from loop()).
@@ -63,7 +82,7 @@ static void publishPendingStatus() {
   if (!g_mqtt.connected()) return;
   char buf[STATUS_LEN];
   while (xQueueReceive(g_statusQueue, buf, 0) == pdTRUE) {
-    g_mqtt.publish(TOPIC_STATUS, buf);
+    g_mqtt.publish(g_cfg.topicStatus, buf);
     if (!g_mqtt.connected()) break;
   }
 }
@@ -128,17 +147,17 @@ static bool downloadFirmware(const char* url, uint32_t* outSize, char* err, size
   WiFiClient plain;
   WiFiClientSecure secure;
   if (https) {
-#if HTTPS_DOWNLOAD_INSECURE
-    secure.setInsecure();
-#else
-    secure.setCACert(MQTT_ROOT_CA);
-#endif
+    if (g_cfg.httpsInsecure) {
+      secure.setInsecure();
+    } else {
+      secure.setCACert(MQTT_ROOT_CA);
+    }
   }
 
   HTTPClient http;
   http.setReuse(false);
-  http.setConnectTimeout(HTTP_TIMEOUT_MS);
-  http.setTimeout(HTTP_TIMEOUT_MS);
+  http.setConnectTimeout(g_cfg.httpTimeoutMs);
+  http.setTimeout(g_cfg.httpTimeoutMs);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   if (!http.begin(https ? (WiFiClient&)secure : plain, url)) {
     snprintf(err, errLen, "HTTP begin failed for %s", url);
@@ -311,10 +330,10 @@ static String extractUrl(const String& payload) {
       int q2 = q1 >= 0 ? p.indexOf('"', q1 + 1) : -1;
       if (q1 >= 0 && q2 > q1) return p.substring(q1 + 1, q2);
     }
-    return String(FIRMWARE_DEFAULT_URL);
+    return String(g_cfg.defaultFwUrl);
   }
   if (p.startsWith("http://") || p.startsWith("https://")) return p;
-  return String(FIRMWARE_DEFAULT_URL);
+  return String(g_cfg.defaultFwUrl);
 }
 
 static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
@@ -323,27 +342,20 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
   Serial.printf("[MQTT] <- %s : %s\n", topic, msg.c_str());
 
-  if (strcmp(topic, TOPIC_FLASH_STM32) == 0) {
+  if (strcmp(topic, g_cfg.topicFlash) == 0) {
     String url = extractUrl(msg);
     if (url.length() == 0) {
-      statusf("flash: no .bin URL in payload and FIRMWARE_DEFAULT_URL is empty");
+      statusf("flash: no .bin URL in payload and default URL is empty");
       return;
     }
     queueJob(JOB_FLASH, url.c_str());
-  } else if (strcmp(topic, TOPIC_RESET_STM32) == 0) {
+  } else if (strcmp(topic, g_cfg.topicResetStm32) == 0) {
     queueJob(JOB_RESET_STM32, nullptr);
-  } else if (strcmp(topic, TOPIC_CHECK_STM32) == 0) {
+  } else if (strcmp(topic, g_cfg.topicCheckStm32) == 0) {
     queueJob(JOB_CHECK_STM32, nullptr);
-  } else if (strcmp(topic, TOPIC_RESET_EC600N) == 0) {
-#if EC600N_RST_PIN >= 0
-    digitalWrite(EC600N_RST_PIN, EC600N_RST_ACTIVE_LEVEL);
-    g_ecResetUntil = millis() + EC600N_RST_PULSE_MS;
-    if (g_ecResetUntil == 0) g_ecResetUntil = 1;
-    statusf("reset ec600n: pulse %d ms", EC600N_RST_PULSE_MS);
-#else
-    statusf("reset ec600n: EC600N_RST_PIN not configured");
-#endif
-  } else if (strcmp(topic, TOPIC_RESET_ESP32) == 0) {
+  } else if (strcmp(topic, g_cfg.topicResetEc600n) == 0) {
+    triggerEc600nResetPulse();
+  } else if (strcmp(topic, g_cfg.topicResetEsp32) == 0) {
     if (g_busy) {
       statusf("reset esp32: refused, flash job in progress");
       return;
@@ -355,11 +367,14 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
 }
 
 static bool mqttConnect() {
-  Serial.printf("[MQTT] connecting to %s:%d as %s ...\n", ESP32_MQTT_BROKER_HOST,
-                ESP32_MQTT_BROKER_PORT, ESP32_MQTT_CLIENT_ID);
-  if (!g_mqtt.connect(ESP32_MQTT_CLIENT_ID, ESP32_MQTT_USERNAME, EC600N_MQTT_PASSWORD)) {
+  Serial.printf("[MQTT] connecting to %s:%u (%s) as %s ...\n", g_cfg.mqttHost,
+                g_cfg.mqttPort, g_cfg.mqttSslEnable ? "TLS" : "TCP", g_cfg.mqttClientId);
+  bool okConn = g_cfg.mqttUser[0]
+                    ? g_mqtt.connect(g_cfg.mqttClientId, g_cfg.mqttUser, g_cfg.mqttPass)
+                    : g_mqtt.connect(g_cfg.mqttClientId);
+  if (!okConn) {
     char tlsErr[100] = {0};
-    g_mqttNet.lastError(tlsErr, sizeof(tlsErr));
+    if (g_cfg.mqttSslEnable) g_mqttNet.lastError(tlsErr, sizeof(tlsErr));
     Serial.printf("[MQTT] connect failed, state=%d (%s), TLS: %s\n", g_mqtt.state(),
                   g_mqtt.state() == MQTT_CONNECT_BAD_CREDENTIALS ? "bad credentials" :
                   g_mqtt.state() == MQTT_CONNECT_UNAUTHORIZED   ? "unauthorized" :
@@ -369,21 +384,40 @@ static bool mqttConnect() {
     return false;
   }
   const char* topics[] = {
-    TOPIC_FLASH_STM32, TOPIC_RESET_STM32, TOPIC_CHECK_STM32,
-    TOPIC_RESET_EC600N, TOPIC_RESET_ESP32
+    g_cfg.topicFlash, g_cfg.topicResetStm32, g_cfg.topicCheckStm32,
+    g_cfg.topicResetEc600n, g_cfg.topicResetEsp32
   };
   for (const char* t : topics) {
     bool ok = g_mqtt.subscribe(t, 1);
     Serial.printf("[MQTT] subscribe %s %s\n", t, ok ? "OK" : "FAILED");
   }
   if (g_stm32LinkUp) {
-    statusf("online %s ip=%s stm32=CONNECTED(0x%08lX)", ESP32_DEVICE_ID,
+    statusf("online %s ip=%s stm32=CONNECTED(0x%08lX)", g_cfg.deviceId,
             WiFi.localIP().toString().c_str(), (unsigned long)g_stm32DpId);
   } else {
-    statusf("online %s ip=%s stm32=DISCONNECTED", ESP32_DEVICE_ID,
+    statusf("online %s ip=%s stm32=DISCONNECTED", g_cfg.deviceId,
             WiFi.localIP().toString().c_str());
   }
   return true;
+}
+
+static void configureMqttClient() {
+  if (g_cfg.mqttSslEnable) {
+    if (g_cfg.mqttTlsInsecure) {
+      g_mqttNet.setInsecure();
+    } else {
+      g_mqttNet.setCACert(MQTT_ROOT_CA);
+    }
+    g_mqttNet.setHandshakeTimeout(g_cfg.mqttTlsHandshakeSec);
+    g_mqtt.setClient(g_mqttNet);
+  } else {
+    g_mqtt.setClient(g_mqttPlain);
+  }
+  g_mqtt.setServer(g_cfg.mqttHost, g_cfg.mqttPort);
+  g_mqtt.setKeepAlive(g_cfg.mqttKeepalive);
+  g_mqtt.setSocketTimeout(g_cfg.mqttTlsHandshakeSec);
+  g_mqtt.setBufferSize(1024);
+  g_mqtt.setCallback(onMqttMessage);
 }
 
 static void serviceMqtt(uint32_t now) {
@@ -393,19 +427,18 @@ static void serviceMqtt(uint32_t now) {
   }
   if (g_mqttUp) {
     g_mqttUp = false;
-    Serial.printf("[MQTT] disconnected (state=%d)\n", g_mqtt.state());
-    g_mqttNextAttempt = now + g_mqttBackoff;
+    Serial.printf("[MQTT] disconnected (state=%d), retry in %lu ms\n",
+                  g_mqtt.state(), (unsigned long)g_cfg.mqttRetryMs);
+    g_mqttNextAttempt = now + g_cfg.mqttRetryMs;
     return;
   }
   if ((int32_t)(now - g_mqttNextAttempt) < 0) return;
 
   if (mqttConnect()) {
     g_mqttUp = true;
-    g_mqttBackoff = MQTT_BACKOFF_MIN_MS;
   } else {
-    g_mqttNextAttempt = millis() + g_mqttBackoff;
-    Serial.printf("[MQTT] retry in %lu ms\n", (unsigned long)g_mqttBackoff);
-    g_mqttBackoff = min<uint32_t>(g_mqttBackoff * 2, MQTT_BACKOFF_MAX_MS);
+    g_mqttNextAttempt = millis() + g_cfg.mqttRetryMs;
+    Serial.printf("[MQTT] retry in %lu ms\n", (unsigned long)g_cfg.mqttRetryMs);
   }
 }
 
@@ -413,9 +446,30 @@ static void serviceMqtt(uint32_t now) {
 // WiFi STA
 
 static void wifiBegin() {
-  Serial.printf("[WiFi] connecting to \"%s\" ...\n", WIFI_SSID);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  if (g_cfg.wifiSsid[0] == '\0') {
+    g_wifiConnecting = false;
+    g_wifiNextAttempt = millis() + g_cfg.wifiRetryMs;
+    return;
+  }
+  Serial.printf("[WiFi] connecting to \"%s\" ...\n", g_cfg.wifiSsid);
+  g_wifiConnecting = true;
   g_lastWifiAttempt = millis();
+  if (WiFi.begin(g_cfg.wifiSsid, g_cfg.wifiPass) == WL_CONNECT_FAILED) {
+    g_wifiConnecting = false;
+    g_wifiNextAttempt = millis() + g_cfg.wifiRetryMs;
+  }
+}
+
+static void onWifiEvent(WiFiEvent_t event) {
+  if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+    g_wifiConnecting = false;
+  } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    g_wifiConnecting = false;
+    uint32_t waitMs = WiFi.softAPgetStationNum() > 0
+                          ? max<uint32_t>(g_cfg.wifiRetryMs, 5000)
+                          : g_cfg.wifiRetryMs;
+    g_wifiNextAttempt = millis() + waitMs;
+  }
 }
 
 static void serviceWifi(uint32_t now) {
@@ -423,21 +477,93 @@ static void serviceWifi(uint32_t now) {
   if (up && !g_wifiUp) {
     Serial.printf("[WiFi] connected, IP %s RSSI %d dBm\n",
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    g_wifiConnecting = false;
     g_wifiPulseUntil = now + LED_WIFI_PULSE_MS;
     g_wifiUp = true;
-    g_mqttBackoff = MQTT_BACKOFF_MIN_MS;
     g_mqttNextAttempt = now;
   } else if (!up && g_wifiUp) {
-    Serial.println("[WiFi] connection lost");
+    Serial.printf("[WiFi] connection lost, retry in %lu ms\n",
+                  (unsigned long)g_cfg.wifiRetryMs);
     g_wifiUp = false;
     g_mqttUp = false;
     g_mqtt.disconnect();
-    g_lastWifiAttempt = now;
+    g_wifiConnecting = false;
+    g_wifiNextAttempt = now + g_cfg.wifiRetryMs;
   }
-  if (!up && now - g_lastWifiAttempt > WIFI_RETRY_INTERVAL_MS) {
-    WiFi.disconnect();
-    wifiBegin();
+  if (!up) {
+    if (g_wifiConnecting && (now - g_lastWifiAttempt >= g_cfg.wifiTimeoutMs)) {
+      g_wifiConnecting = false;
+      WiFi.disconnect(false, false);
+      g_wifiNextAttempt = now;
+    }
+    if (!g_wifiConnecting && (int32_t)(now - g_wifiNextAttempt) >= 0) {
+      wifiBegin();
+    }
   }
+}
+
+static void startSoftAp() {
+  WiFi.softAP(g_cfg.apSsid, strlen(g_cfg.apPass) >= 8 ? g_cfg.apPass : nullptr);
+  Serial.printf("[AP] SSID=\"%s\" IP=%s\n", g_cfg.apSsid,
+                WiFi.softAPIP().toString().c_str());
+}
+
+static void applyNetworkConfig(bool apChanged) {
+  g_mqtt.disconnect();
+  g_mqttUp = false;
+  configureMqttClient();
+  if (apChanged) startSoftAp();
+  WiFi.disconnect(false, false);
+  g_wifiUp = false;
+  g_wifiConnecting = false;
+  g_wifiNextAttempt = millis();
+  g_mqttNextAttempt = millis();
+  wifiBegin();
+}
+
+// ---------------------------------------------------------------------------
+// EC600N reset control (PING_STM32 out) & alert monitor (STM32_STATUS in)
+
+static void serviceStm32ControlPins(uint32_t now) {
+#if PING_STM32 >= 0
+  if (g_pingPulseUntil != 0 && (int32_t)(now - g_pingPulseUntil) >= 0) {
+    g_pingPulseUntil = 0;
+    digitalWrite(PING_STM32, LOW);
+    statusf("reset ec600n: pulse done (PING_STM32 LOW)");
+  }
+#endif
+
+#if STM32_STATUS >= 0
+  static bool     inited = false;
+  static int      lastRaw = LOW;
+  static int      stableLvl = LOW;
+  static uint32_t lastChangeMs = 0;
+
+  int raw = digitalRead(STM32_STATUS);
+  if (!inited) {
+    inited = true;
+    lastRaw = raw;
+    stableLvl = raw;
+    lastChangeMs = now;
+    g_stm32ResetNeeded = (stableLvl == HIGH);
+    return;
+  }
+  if (raw != lastRaw) {
+    lastRaw = raw;
+    lastChangeMs = now;
+  }
+  if (raw != stableLvl && (uint32_t)(now - lastChangeMs) >= PING_DEBOUNCE_MS) {
+    stableLvl = raw;
+    g_stm32ResetNeeded = (stableLvl == HIGH);
+    if (g_stm32ResetNeeded) {
+      statusf("stm32 alert: CAN RESET EC600N (STM32_STATUS GPIO%d HIGH)", STM32_STATUS);
+    } else {
+      statusf("stm32 alert: cleared (STM32_STATUS GPIO%d LOW)", STM32_STATUS);
+    }
+  }
+#else
+  (void)now;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -464,15 +590,18 @@ static void serviceSerial() {
       queueJob(JOB_CHECK_STM32, nullptr);
     } else if (cmd == "reset") {
       queueJob(JOB_RESET_STM32, nullptr);
+    } else if (cmd == "ec" || cmd == "simreset") {
+      triggerEc600nResetPulse();
     } else if (cmd == "status" || cmd == "s") {
-      Serial.printf("[INFO] WiFi=%s IP=%s MQTT=%s STM32=%s DP=0x%08lX busy=%d\n",
+      Serial.printf("[INFO] WiFi=%s IP=%s MQTT=%s STM32=%s DP=0x%08lX ec600n_alert=%s busy=%d\n",
                     g_wifiUp ? "UP" : "DOWN",
                     g_wifiUp ? WiFi.localIP().toString().c_str() : "-",
                     g_mqttUp ? "UP" : "DOWN",
                     g_stm32LinkUp ? "CONNECTED" : "DISCONNECTED",
-                    (unsigned long)g_stm32DpId, (int)g_busy);
+                    (unsigned long)g_stm32DpId,
+                    g_stm32ResetNeeded ? "HIGH" : "LOW", (int)g_busy);
     } else {
-      Serial.println("[HELP] commands: check (probe STM32), status, reset");
+      Serial.println("[HELP] commands: check, status, reset, ec");
     }
   }
 }
@@ -488,12 +617,15 @@ void setup() {
   Serial.println();
   Serial.println("=== ESP32 -> STM32F401 remote SWD programmer (MQTTS + HTTP) ===");
 
-#if EC600N_RST_PIN >= 0
-  pinMode(EC600N_RST_PIN, OUTPUT);
-  digitalWrite(EC600N_RST_PIN, !EC600N_RST_ACTIVE_LEVEL);
-#endif
 #if STM32_NRST_PIN >= 0
   pinMode(STM32_NRST_PIN, INPUT);             // released (open-drain style)
+#endif
+#if PING_STM32 >= 0
+  pinMode(PING_STM32, OUTPUT);
+  digitalWrite(PING_STM32, LOW);
+#endif
+#if STM32_STATUS >= 0
+  pinMode(STM32_STATUS, INPUT_PULLDOWN);
 #endif
   swdRelease();                               // don't disturb target at boot
 
@@ -504,26 +636,40 @@ void setup() {
                   (unsigned)LittleFS.totalBytes());
   }
 
+  configLoad(&g_cfg);
+
   g_jobQueue = xQueueCreate(1, sizeof(Job));
   g_statusQueue = xQueueCreate(24, STATUS_LEN);
   xTaskCreatePinnedToCore(ledTask, "led", 2048, nullptr, 1, nullptr, 1);
   xTaskCreatePinnedToCore(workerTask, "flash", 12288, nullptr, 1, nullptr, 1);
 
-#if MQTT_TLS_INSECURE
-  g_mqttNet.setInsecure();
-#else
-  g_mqttNet.setCACert(MQTT_ROOT_CA);
-#endif
-  g_mqttNet.setHandshakeTimeout(MQTT_TLS_HANDSHAKE_SEC);
-  g_mqtt.setServer(ESP32_MQTT_BROKER_HOST, ESP32_MQTT_BROKER_PORT);
-  g_mqtt.setKeepAlive(EC600N_MQTT_KEEPALIVE_SEC);
-  g_mqtt.setSocketTimeout(MQTT_TLS_HANDSHAKE_SEC);
-  g_mqtt.setBufferSize(1024);
-  g_mqtt.setCallback(onMqttMessage);
+  configureMqttClient();
 
   WiFi.persistent(false);
-  WiFi.mode(WIFI_STA);                        // STA only: no AP, no web server
-  WiFi.setAutoReconnect(true);
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setAutoReconnect(false);
+  WiFi.onEvent(onWifiEvent);
+  startSoftAp();
+
+  WebConfigHooks hooks = {
+    []() -> bool { return g_wifiUp; },
+    []() -> bool { return g_mqttUp; },
+    []() -> bool { return g_stm32LinkUp; },
+    []() -> uint32_t { return g_stm32DpId; },
+    []() -> bool { return g_busy; },
+    []() -> bool { return g_stm32ResetNeeded; },
+    applyNetworkConfig,
+    []() -> bool { return queueJob(JOB_CHECK_STM32, nullptr); },
+    triggerEc600nResetPulse,
+    []() {
+      if (!g_busy) {
+        g_restartAt = millis() + 300;
+        if (g_restartAt == 0) g_restartAt = 1;
+      }
+    },
+  };
+  webConfigInit(&g_cfg, hooks);
+
   wifiBegin();
 }
 
@@ -533,13 +679,15 @@ void loop() {
   serviceWifi(now);
   if (g_wifiUp) serviceMqtt(now);
   publishPendingStatus();
+  webConfigLoop();
+  serviceStm32ControlPins(now);
   serviceSerial();
 
-#if EC600N_RST_PIN >= 0
-  if (g_ecResetUntil && (int32_t)(now - g_ecResetUntil) >= 0) {
-    digitalWrite(EC600N_RST_PIN, !EC600N_RST_ACTIVE_LEVEL);
-    g_ecResetUntil = 0;
-    Serial.println("[EC600N] reset pulse done");
+#if STM32_NRST_PIN >= 0
+  if (g_stm32ResetUntil && (int32_t)(now - g_stm32ResetUntil) >= 0) {
+    pinMode(STM32_NRST_PIN, INPUT);
+    g_stm32ResetUntil = 0;
+    Serial.println("[STM32] NRST pulse done");
   }
 #endif
 

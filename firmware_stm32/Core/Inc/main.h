@@ -67,6 +67,14 @@ void Error_Handler(void);
 #define humidity_sensor3_GPIO_Port GPIOA
 #define humidity_sensor4_Pin GPIO_PIN_3
 #define humidity_sensor4_GPIO_Port GPIOA
+#define PING_ESP32_Pin GPIO_PIN_4
+#define PING_ESP32_GPIO_Port GPIOA
+#define ESP32_STATUS_Pin GPIO_PIN_5
+#define ESP32_STATUS_GPIO_Port GPIOA
+#define ESP32_RESET_Pin GPIO_PIN_6
+#define ESP32_RESET_GPIO_Port GPIOA
+#define EC600N_RESET_Pin GPIO_PIN_8
+#define EC600N_RESET_GPIO_Port GPIOA
 #define motor_Pin GPIO_PIN_4
 #define motor_GPIO_Port GPIOB
 #define valve1_Pin GPIO_PIN_5

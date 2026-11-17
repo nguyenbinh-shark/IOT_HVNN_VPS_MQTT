@@ -17,6 +17,7 @@ ec600n_device_t g_ec600n_dev;
 static uint32_t s_state_timer = 0;
 static uint32_t s_last_csq_tick = 0;
 static uint8_t  s_at_retry_count = 0;
+static bool     s_need_reset_alert = false;
 
 /* -------------------------------------------------------------------------- */
 /* State Names for Debug Logging                                              */
@@ -342,6 +343,7 @@ void EC600N_Init(void)
 
     /* 4. Start state machine at BOOT_WAIT */
     s_at_retry_count = 0;
+    s_need_reset_alert = false;
     transition_to_state(EC600N_STATE_BOOT_WAIT);
 }
 
@@ -603,6 +605,7 @@ void EC600N_Process(void)
             ec600n_log("[EC600N] Publishing status 'online' to '%s' (QoS 1, retain 1)...\r\n",
                        EC600N_TOPIC_STATUS);
             EC600N_PublishEx(EC600N_TOPIC_STATUS, (const uint8_t *)online_payload, online_len, 1, 1);
+            s_need_reset_alert = false;
             transition_to_state(EC600N_STATE_READY);
             ec600n_log("==============================================\r\n");
             ec600n_log("   EC600N MQTT SYSTEM IS READY FOR TRAFFIC   \r\n");
@@ -621,13 +624,22 @@ void EC600N_Process(void)
             }
             break;
 
-        /* Reconnect Flow with Progressive Backoff (Section 15: 2s, 5s, 10s, 30s, 60s) */
+        /* Reconnect Flow with Progressive Backoff (2s, 5s, 10s, 30s -> repeat 30s) */
         case EC600N_STATE_DISCONNECTED: {
-            uint32_t delay = c_ec600n_reconnect_delays[g_ec600n_dev.reconnect_step];
+            if (g_ec600n_dev.reconnect_step >= EC600N_RECONNECT_STEPS) {
+                if (!s_need_reset_alert) {
+                    s_need_reset_alert = true;
+                    ec600n_log("[EC600N] 30s retry failed -> setting PING_ESP32 HIGH (need EC600N reset)\r\n");
+                }
+            }
+            uint8_t idx = (g_ec600n_dev.reconnect_step < EC600N_RECONNECT_STEPS)
+                          ? g_ec600n_dev.reconnect_step
+                          : (EC600N_RECONNECT_STEPS - 1);
+            uint32_t delay = c_ec600n_reconnect_delays[idx];
             ec600n_log("[EC600N RECONNECT] Scheduled in %lu ms (Step %u/%d)...\r\n",
-                       delay, g_ec600n_dev.reconnect_step + 1, EC600N_RECONNECT_STEPS);
+                       delay, idx + 1, EC600N_RECONNECT_STEPS);
 
-            if (g_ec600n_dev.reconnect_step < EC600N_RECONNECT_STEPS - 1) {
+            if (g_ec600n_dev.reconnect_step < EC600N_RECONNECT_STEPS) {
                 g_ec600n_dev.reconnect_step++;
             }
             transition_to_state(EC600N_STATE_RECONNECT_WAIT);
@@ -636,6 +648,7 @@ void EC600N_Process(void)
 
         case EC600N_STATE_RECONNECT_WAIT: {
             uint8_t step = (g_ec600n_dev.reconnect_step > 0) ? (g_ec600n_dev.reconnect_step - 1) : 0;
+            if (step >= EC600N_RECONNECT_STEPS) step = EC600N_RECONNECT_STEPS - 1;
             uint32_t delay = c_ec600n_reconnect_delays[step];
             if (HAL_GetTick() - s_state_timer >= delay) {
                 /* Check LTE Network registration first */
@@ -661,6 +674,7 @@ void EC600N_Process(void)
         }
 
         case EC600N_STATE_ERROR:
+            s_need_reset_alert = true;
             if (HAL_GetTick() - s_state_timer >= 10000) {
                 transition_to_state(EC600N_STATE_AT_CHECK);
             }
@@ -735,6 +749,16 @@ bool EC600N_Subscribe(const char *topic, uint8_t qos)
 void EC600N_Reconnect(void)
 {
     transition_to_state(EC600N_STATE_DISCONNECTED);
+}
+
+bool EC600N_NeedsResetAlert(void)
+{
+    return s_need_reset_alert;
+}
+
+void EC600N_ClearResetAlert(void)
+{
+    s_need_reset_alert = false;
 }
 
 void EC600N_SetMQTTRecvCallback(ec600n_mqtt_recv_cb_t cb)

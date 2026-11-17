@@ -143,6 +143,8 @@ bool EC600N_Publish(const char *topic, const uint8_t *payload, uint16_t length);
 bool EC600N_PublishEx(const char *topic, const uint8_t *payload, uint16_t length, uint8_t qos, uint8_t retain);
 bool EC600N_Subscribe(const char *topic, uint8_t qos);
 void EC600N_Reconnect(void);
+bool EC600N_NeedsResetAlert(void);
+void EC600N_ClearResetAlert(void);
 
 /* Additional Helper & Status APIs */
 void                EC600N_SetMQTTRecvCallback(ec600n_mqtt_recv_cb_t cb);

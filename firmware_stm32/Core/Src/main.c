@@ -32,6 +32,7 @@
 #include "irrigation_ctrl.h"
 #include "aht30.h"
 #include "console_cli.h"
+#include "esp32_link.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -418,6 +419,7 @@ void blink()
   HAL_Delay(500);
   for (uint32_t i = 0; i < 75; i++)
   {
+      esp32_link_process(HAL_GetTick());
       HAL_GPIO_TogglePin(LED_MCU_GPIO_Port, LED_MCU_Pin);
       HAL_Delay(200);
   }
@@ -480,6 +482,9 @@ int main(void)
   MX_RTC_Init();
   /* USER CODE BEGIN 2 */
 
+  /* Initialize ESP32 <-> STM32 heartbeat right away (runs during 15s boot blink) */
+  esp32_link_init();
+
   /* Initialize AHT30 Temperature & Humidity sensor on I2C1 (PB6=SCL, PB7=SDA) */
   bool aht30_detected = aht30_init(&hi2c1);
 
@@ -495,6 +500,8 @@ int main(void)
 
   /* Initialize Console CLI with default boot mode */
   console_cli_init(DEFAULT_BOOT_MODE);
+
+  /* Initialize AHT30 already ran; keep EC600N logic below */
 
   ec600n_log("\r\n====================================================================\r\n");
   ec600n_log("   STM32F401 + EC600N 4G LTE IoT SMART IRRIGATION SYSTEM          \r\n");
@@ -529,6 +536,9 @@ int main(void)
     console_cli_process();
 
     uint32_t now = HAL_GetTick();
+
+    /* 1b. Service ESP32 heartbeat ping, PA5 decoder & watchdog (works in BOTH modes!) */
+    esp32_link_process(now);
 
     /* 2. Execute active mode logic */
     if (g_current_mode == SYS_MODE_DEBUG)
@@ -580,6 +590,10 @@ int main(void)
       /* NORMAL / PRODUCTION MODE (EC600N 4G LTE + MQTT)                    */
       /* ------------------------------------------------------------------ */
       HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);
+      if (esp32_link_consume_ec600n_reset()) {
+        s_ec600n_initialized = false;
+        initial_telemetry_sent = false;
+      }
       if (!s_ec600n_initialized) {
         ec600n_log("[APP] Initializing EC600N 4G LTE Modem...\r\n");
         ec600n_system_init();
