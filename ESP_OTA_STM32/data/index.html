@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STM32 SWD Flasher</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #262b36;
+    --text: #e6e9ef; --muted: #8b93a7; --accent: #4f9cf9;
+    --ok: #3ecf8e; --bad: #f2545b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px; background: var(--bg); color: var(--text);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 680px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; font-weight: 600; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 18px; margin-bottom: 14px;
+  }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .drop {
+    flex: 1; min-width: 200px; border: 1px dashed var(--line); border-radius: 8px;
+    padding: 14px; text-align: center; color: var(--muted); cursor: pointer;
+    transition: border-color .15s, color .15s;
+  }
+  .drop:hover, .drop.over { border-color: var(--accent); color: var(--text); }
+  .drop.has-file { border-style: solid; color: var(--text); }
+  input[type=file] { display: none; }
+  button {
+    font: inherit; font-weight: 500; border-radius: 8px; padding: 10px 16px;
+    border: 1px solid var(--line); background: #21262f; color: var(--text);
+    cursor: pointer; transition: background .15s, opacity .15s;
+  }
+  button:hover:not(:disabled) { background: #2a303b; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #08111f; }
+  button.primary:hover:not(:disabled) { background: #67aaf9; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .bar { height: 8px; background: #21262f; border-radius: 999px; overflow: hidden; margin: 14px 0 8px; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .bar.done > i { background: var(--ok); }
+  .bar.fail > i { background: var(--bad); }
+  .meta { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: 13px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  pre#log {
+    margin: 0; max-height: 190px; overflow: auto; font-size: 12px; line-height: 1.6;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    color: var(--muted); white-space: pre-wrap;
+  }
+  .status-dot {
+    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: var(--muted); margin-right: 7px; vertical-align: middle;
+  }
+  .status-dot.ok { background: var(--ok); }
+  .status-dot.bad { background: var(--bad); }
+  .status-dot.run { background: var(--accent); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>STM32 SWD Flasher</h1>
+  <div class="sub">Upload a <code>.bin</code> — the ESP32 writes it into the target over SWD.</div>
+
+  <div class="panel">
+    <div class="row">
+      <label class="drop" id="drop">
+        <input type="file" id="file" accept=".bin,application/octet-stream">
+        <span id="dropText">Choose a .bin file or drop it here</span>
+      </label>
+      <button class="primary" id="upload" disabled>Flash</button>
+    </div>
+    <div class="bar" id="bar"><i id="barFill"></i></div>
+    <div class="meta">
+      <span id="state"><span class="status-dot"></span>idle</span>
+      <span id="pct">0%</span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <dl>
+      <dt>Target</dt><dd id="chip">not connected</dd>
+      <dt>IDCODE</dt><dd id="idcode">—</dd>
+      <dt>Flash</dt><dd id="flash">—</dd>
+      <dt>Speed</dt><dd id="speed">—</dd>
+    </dl>
+    <div class="row" style="margin-top:14px">
+      <button id="info">Detect</button>
+      <button id="erase">Erase chip</button>
+      <button id="reset">Reset</button>
+    </div>
+  </div>
+
+  <div class="panel">
+    <pre id="log">Ready.</pre>
+  </div>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const fileInput = $('file'), drop = $('drop'), dropText = $('dropText');
+  const btnUpload = $('upload'), btnInfo = $('info'), btnErase = $('erase'), btnReset = $('reset');
+  const bar = $('bar'), barFill = $('barFill'), stateEl = $('state'), pctEl = $('pct');
+  const logEl = $('log');
+
+  let busy = false;
+  let uploading = false;
+  let pollTimer = null;
+  let selected = null;
+
+  const log = msg => {
+    const t = new Date().toLocaleTimeString();
+    logEl.textContent += `\n[${t}] ${msg}`;
+    logEl.scrollTop = logEl.scrollHeight;
+  };
+
+  const fmtBytes = n => n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB'
+                    : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
+
+  function setBusy(v) {
+    busy = v;
+    btnUpload.disabled = v || uploading || !selected;
+    btnInfo.disabled = v;
+    btnErase.disabled = v;
+    btnReset.disabled = v;
+  }
+
+  function render(status) {
+    const map = {
+      idle: ['', 'idle'], receiving: ['run', 'receiving'],
+      erasing: ['run', 'erasing'], programming: ['run', 'programming'],
+      verifying: ['run', 'verifying'], done: ['ok', 'done'], error: ['bad', 'error']
+    };
+    const [cls, label] = map[status.state] || ['', status.state];
+    stateEl.innerHTML = `<span class="status-dot ${cls}"></span>${label}`;
+
+    // While the browser is still streaming bytes, the server's own "busy"
+    // flag is not set yet, so do not let polling re-enable the controls.
+    if (uploading) {
+      return;
+    }
+
+    const p = status.progress || 0;
+    pctEl.textContent = p + '%';
+    barFill.style.width = p + '%';
+    bar.classList.toggle('done', status.state === 'done' && p === 100);
+    bar.classList.toggle('fail', status.state === 'error');
+
+    $('chip').textContent = status.chip || 'not connected';
+    $('idcode').textContent = status.idcode && status.idcode !== '0x00000000'
+      ? status.idcode : '—';
+    $('flash').textContent = status.flash ? fmtBytes(status.flash) : '—';
+    $('speed').textContent = status.speed
+      ? (status.speed / 1024).toFixed(1) + ' KB/s' : '—';
+
+    const terminal = status.state === 'done' || status.state === 'error';
+    setBusy(!!status.busy && !terminal);
+
+    if (status.state === 'error' && status.error) {
+      log('Error: ' + status.error);
+      clearInterval(pollTimer); pollTimer = null;
+      setBusy(false);
+    } else if (status.state === 'done') {
+      log('Done.');
+      clearInterval(pollTimer); pollTimer = null;
+      setBusy(false);
+    }
+  }
+
+  async function refresh() {
+    try {
+      const r = await fetch('/status', { cache: 'no-store' });
+      if (r.ok) render(await r.json());
+    } catch (e) { /* transient while the ESP32 is busy */ }
+  }
+
+  function startPolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(refresh, 500);
+  }
+
+  function pick(file) {
+    if (!file) return;
+    if (!/\.bin$/i.test(file.name)) {
+      log('Please choose a .bin file.');
+      return;
+    }
+    if (file.size === 0) {
+      log('That file is empty.');
+      return;
+    }
+    selected = file;
+    drop.classList.add('has-file');
+    dropText.textContent = `${file.name} — ${fmtBytes(file.size)}`;
+    btnUpload.disabled = busy;
+  }
+
+  fileInput.addEventListener('change', () => pick(fileInput.files[0]));
+
+  ['dragenter', 'dragover'].forEach(ev =>
+    drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev =>
+    drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => pick(e.dataTransfer.files[0]));
+
+  btnUpload.addEventListener('click', () => {
+    if (!selected || busy) return;
+
+    const form = new FormData();
+    form.append('firmware', selected, selected.name);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/upload');
+
+    xhr.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      const p = Math.round(e.loaded / e.total * 100);
+      barFill.style.width = p + '%';
+      pctEl.textContent = p + '%';
+      stateEl.innerHTML = '<span class="status-dot run"></span>uploading';
+    };
+
+    xhr.onload = () => {
+      uploading = false;
+      if (xhr.status === 200) {
+        log('Upload complete, flashing…');
+        startPolling();
+      } else {
+        log('Upload rejected (HTTP ' + xhr.status + ').');
+        setBusy(false);
+        refresh();
+      }
+    };
+
+    xhr.onerror = () => {
+      uploading = false;
+      log('Upload failed — connection lost.');
+      setBusy(false);
+    };
+
+    log(`Uploading ${selected.name} (${fmtBytes(selected.size)})…`);
+    uploading = true;
+    setBusy(true);
+    xhr.send(form);
+  });
+
+  async function post(path, label) {
+    setBusy(true);
+    log(label + '…');
+    try {
+      const r = await fetch(path, { method: 'POST' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        log(`${label} rejected${j.error ? ': ' + j.error : ''}.`);
+        setBusy(false);
+        return;
+      }
+      startPolling();
+    } catch (e) {
+      log(`${label} failed: ${e.message}`);
+      setBusy(false);
+    }
+  }
+
+  btnErase.addEventListener('click', () => {
+    if (confirm('Erase the whole target flash?')) post('/erase', 'Erasing chip');
+  });
+  btnReset.addEventListener('click', () => post('/reset', 'Resetting target'));
+
+  btnInfo.addEventListener('click', async () => {
+    setBusy(true);
+    log('Detecting target…');
+    try {
+      const r = await fetch('/info', { cache: 'no-store' });
+      const j = await r.json();
+      if (j.ok) {
+        log(`Detected ${j.chip} (${j.idcode}), ${fmtBytes(j.flash)} flash at ${j.base}.`);
+        await refresh();
+      } else {
+        log('Detection failed: ' + (j.error || 'unknown error'));
+      }
+    } catch (e) {
+      log('Detection failed: ' + e.message);
+    }
+    setBusy(false);
+  });
+
+  refresh();
+  startPolling();
+})();
+</script>
+</body>
+</html>
