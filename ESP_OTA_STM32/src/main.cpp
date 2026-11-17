@@ -1,559 +1,554 @@
+// ESP32-WROOM-32D -> STM32F401RCT6 remote SWD programmer.
+//
+//  * WiFi STA only (no AP, no web server, no web UI)
+//  * MQTTS commands (topics in mqtt.md / config.h)
+//  * .bin download over HTTP/HTTPS into LittleFS
+//  * SWD flashing in a dedicated FreeRTOS worker task fed by a queue
+//  * LED D2 (GPIO2) shows WiFi / MQTT state
+
 #include <Arduino.h>
-#include <WiFi.h>
-#include <ESPmDNS.h>
-#include <WebServer.h>
+#include <HTTPClient.h>
 #include <LittleFS.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
-#include <freertos/queue.h>
+#include <PubSubClient.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
 
 #include "config.h"
-#include "swd.h"
 #include "stm32_flash.h"
+#include "swd.h"
 
-// ---- Shared status -------------------------------------------------------
-enum FlashState {
-  ST_IDLE,
-  ST_RECEIVING,
-  ST_ERASING,
-  ST_PROGRAMMING,
-  ST_VERIFYING,
-  ST_DONE,
-  ST_ERROR,
+// ---------------------------------------------------------------------------
+// Shared state
+
+static volatile bool     g_wifiUp = false;
+static volatile bool     g_mqttUp = false;
+static volatile uint32_t g_wifiPulseUntil = 0;
+static volatile bool     g_busy = false;          // a flash/reset/check job is queued or running
+static volatile bool     g_stm32LinkUp = false;
+static volatile uint32_t g_stm32DpId = 0;
+
+enum JobType : uint8_t { JOB_FLASH, JOB_RESET_STM32, JOB_CHECK_STM32 };
+struct Job {
+  JobType type;
+  char    url[512];
 };
 
-enum Command {
-  CMD_FLASH,
-  CMD_ERASE,
-  CMD_RESET,
+static QueueHandle_t g_jobQueue;
+static QueueHandle_t g_statusQueue;
+#define STATUS_LEN 192
+
+static WiFiClientSecure g_mqttNet;
+static PubSubClient     g_mqtt(g_mqttNet);
+
+static uint32_t g_lastWifiAttempt = 0;
+static uint32_t g_mqttBackoff = MQTT_BACKOFF_MIN_MS;
+static uint32_t g_mqttNextAttempt = 0;
+static uint32_t g_ecResetUntil = 0;
+static uint32_t g_restartAt = 0;
+
+// ---------------------------------------------------------------------------
+// Status: Serial log + queued for MQTT publish (published from loop()).
+
+static void statusf(const char* fmt, ...) {
+  char buf[STATUS_LEN];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  Serial.printf("[STATUS] %s\n", buf);
+  if (g_statusQueue) xQueueSend(g_statusQueue, buf, 0);
+}
+
+static void publishPendingStatus() {
+  if (!g_mqtt.connected()) return;
+  char buf[STATUS_LEN];
+  while (xQueueReceive(g_statusQueue, buf, 0) == pdTRUE) {
+    g_mqtt.publish(TOPIC_STATUS, buf);
+    if (!g_mqtt.connected()) break;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// LED D2 controller (own task, non-blocking for the rest of the system)
+//   WiFi down                 -> OFF
+//   WiFi just connected       -> solid ON for LED_WIFI_PULSE_MS, then short OFF gap
+//   WiFi OK, MQTT down        -> solid ON
+//   WiFi OK, MQTT connected   -> slow blink
+
+static void ledTask(void*) {
+  for (;;) {
+    const uint32_t now = millis();
+    const int32_t toPulseEnd = (int32_t)(g_wifiPulseUntil - now);
+    bool on;
+    if (!g_wifiUp)                       on = false;
+    else if (toPulseEnd > 0)             on = true;
+    else if (toPulseEnd > -LED_GAP_MS)   on = false;
+    else if (!g_mqttUp)                  on = true;
+    else                                 on = (now / LED_SLOW_BLINK_MS) & 1;
+    digitalWrite(LED_PIN, on ? LED_ON_LEVEL : !LED_ON_LEVEL);
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP/HTTPS download into LittleFS
+
+// Stream adapter that writes into a File and refuses to grow past a limit,
+// so HTTPClient::writeToStream() aborts on oversize (chunked or not).
+class LimitedFileStream : public Stream {
+ public:
+  LimitedFileStream(File& f, size_t limit) : _f(f), _limit(limit) {}
+  size_t write(uint8_t b) override { return write(&b, 1); }
+  size_t write(const uint8_t* buf, size_t len) override {
+    if (_written + len > _limit) { overflow = true; return 0; }
+    size_t n = _f.write(buf, len);
+    _written += n;
+    return n;
+  }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override { _f.flush(); }
+  size_t written() const { return _written; }
+  bool overflow = false;
+
+ private:
+  File&  _f;
+  size_t _limit;
+  size_t _written = 0;
 };
 
-static volatile FlashState s_state = ST_IDLE;
-static volatile int  s_progress = 0;      // 0..100
-static volatile bool s_busy = false;
-static char  s_error[96] = "";
-static uint32_t s_idcode = 0;
-static char  s_chip[28] = "not connected";
-static uint32_t s_capacity = 256 * 1024;
-static volatile uint32_t s_speedBps = 0;
+static bool downloadFirmware(const char* url, uint32_t* outSize, char* err, size_t errLen) {
+  const bool https = strncmp(url, "https://", 8) == 0;
+  if (!https && strncmp(url, "http://", 7) != 0) {
+    snprintf(err, errLen, "Invalid URL (need http:// or https://): %s", url);
+    return false;
+  }
 
-static WebServer server(80);
-static QueueHandle_t s_cmdQueue = nullptr;
-static File s_upload;
-static bool s_uploadReject = false;
-static uint32_t s_uploadBytes = 0;
-
-#if defined(OTA_BASIC_AUTH_USER)
-#define AUTH_REQUIRED 1
+  WiFiClient plain;
+  WiFiClientSecure secure;
+  if (https) {
+#if HTTPS_DOWNLOAD_INSECURE
+    secure.setInsecure();
 #else
-#define AUTH_REQUIRED 0
+    secure.setCACert(MQTT_ROOT_CA);
 #endif
+  }
 
-static void setError(const char* msg) {
-  snprintf(s_error, sizeof(s_error), "%s", msg);
-  s_state = ST_ERROR;
-  s_progress = 0;
-}
-
-static void setProgress(int pct) {
-  if (pct < 0) pct = 0;
-  if (pct > 100) pct = 100;
-  s_progress = pct;
-}
-
-// ---- Target helpers ------------------------------------------------------
-
-// Connect and read the chip identity, then release the core so a simple probe
-// never leaves the target frozen.
-static bool ensureTarget(char* err, size_t errLen) {
-  Stm32Info info;
-  if (!stm32Connect(&info, err, errLen)) {
+  HTTPClient http;
+  http.setReuse(false);
+  http.setConnectTimeout(HTTP_TIMEOUT_MS);
+  http.setTimeout(HTTP_TIMEOUT_MS);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  if (!http.begin(https ? (WiFiClient&)secure : plain, url)) {
+    snprintf(err, errLen, "HTTP begin failed for %s", url);
     return false;
   }
 
-  s_idcode = info.idcode;
-  s_capacity = info.flashSize;
-  snprintf(s_chip, sizeof(s_chip), "%s", info.name);
-
-  if (info.rdpActive) {
-    stm32Resume();
-    snprintf(err, errLen, "read-out protection active (mass erase required)");
+  Serial.printf("[HTTP] GET %s ...\n", url);
+  int code = http.GET();
+  if (code != HTTP_CODE_OK) {
+    snprintf(err, errLen, "HTTP GET failed: %d %s", code,
+             code < 0 ? HTTPClient::errorToString(code).c_str() : "");
+    http.end();
     return false;
   }
-  return true;
-}
 
-// Probe used by /info and the boot banner: identify, then resume the core.
-static bool probeAndResume(char* err, size_t errLen) {
-  bool ok = ensureTarget(err, errLen);
-  stm32Resume();
-  return ok;
-}
-
-// Program the saved image, then read it back and compare.
-static void doFlash() {
-  char err[96];
-
-  s_state = ST_PROGRAMMING;
-  setProgress(0);
-
-  if (!ensureTarget(err, sizeof(err))) {
-    setError(err);
-    return;
+  int len = http.getSize();   // -1 when chunked / unknown
+  if (len == 0) {
+    snprintf(err, errLen, "HTTP payload is empty");
+    http.end();
+    return false;
+  }
+  if (len > (int)STM32_FLASH_SIZE) {
+    snprintf(err, errLen, "Firmware too large: %d B > %lu B", len, (unsigned long)STM32_FLASH_SIZE);
+    http.end();
+    return false;
   }
 
-  File f = LittleFS.open(UPLOAD_PATH, "r");
+  LittleFS.remove(FIRMWARE_PATH);
+  size_t freeBytes = LittleFS.totalBytes() - LittleFS.usedBytes();
+  if (len > 0 && (size_t)len + 4096 > freeBytes) {
+    snprintf(err, errLen, "Not enough LittleFS space (%u free)", (unsigned)freeBytes);
+    http.end();
+    return false;
+  }
+
+  File f = LittleFS.open(FIRMWARE_PATH, "w");
   if (!f) {
-    // Never leave the target halted: it was running its old firmware.
-    stm32Resume();
-    setError("stored image missing");
-    return;
+    snprintf(err, errLen, "Cannot create %s", FIRMWARE_PATH);
+    http.end();
+    return false;
   }
 
-  uint32_t size = f.size();
-  if (size == 0) {
-    f.close();
-    stm32Resume();
-    setError("image is empty");
-    return;
-  }
-  if (size > s_capacity) {
-    f.close();
-    stm32Resume();
-    snprintf(err, sizeof(err), "image %u B > flash %u B",
-             (unsigned)size, (unsigned)s_capacity);
-    setError(err);
-    return;
-  }
-
-  // Phase boundaries so the bar advances monotonically across the whole job.
-  const int ERASE_END = 10;
-  const int PROG_END = 80;
-
-  // ---- Erase ----
-  s_state = ST_ERASING;
-  if (!stm32EraseRange(size, [](uint32_t done, uint32_t all) {
-        setProgress((int)(10 + (uint64_t)done * 10 / all));
-      }, err, sizeof(err))) {
-    f.close();
-    stm32Resume();
-    setError(err);
-    return;
-  }
-  setProgress(ERASE_END);
-
-  // ---- Program ----
-  s_state = ST_PROGRAMMING;
-  const size_t CHUNK = 1024;
-  uint8_t buf[CHUNK];
-  uint32_t offset = 0;
-  uint32_t started = millis();
-
-  while (offset < size) {
-    size_t want = (size - offset < CHUNK) ? (size - offset) : CHUNK;
-    size_t got = f.read(buf, want);
-    if (got != want) {
-      f.close();
-      stm32Resume();
-      setError("read error from LittleFS");
-      return;
-    }
-    if (!stm32ProgramChunk(offset, buf, got)) {
-      stm32FlushProgram(err, sizeof(err));
-      f.close();
-      stm32Resume();
-      setError("SWD write failed during programming");
-      return;
-    }
-    offset += got;
-    setProgress(ERASE_END + (int)((uint64_t)offset * (PROG_END - ERASE_END) / size));
-    // Feed the idle task so the ESP32 watchdog stays happy.
-    vTaskDelay(1);
-  }
-
-  if (!stm32FlushProgram(err, sizeof(err))) {
-    f.close();
-    stm32Resume();
-    setError(err);
-    return;
-  }
-
-  uint32_t elapsed = millis() - started;
-  s_speedBps = (elapsed > 0) ? (uint32_t)((uint64_t)size * 1000 / elapsed) : 0;
-  setProgress(PROG_END);
-
-  // ---- Verify ----
-  s_state = ST_VERIFYING;
-
-  f.seek(0, SeekSet);
-  offset = 0;
-  while (offset < size) {
-    size_t want = (size - offset < CHUNK) ? (size - offset) : CHUNK;
-    size_t got = f.read(buf, want);
-    if (got != want) {
-      f.close();
-      stm32Resume();
-      setError("read error from LittleFS");
-      return;
-    }
-    if (!stm32VerifyChunk(offset, buf, got)) {
-      f.close();
-      stm32Resume();
-      snprintf(err, sizeof(err), "verify mismatch at 0x%08X",
-               (unsigned)(STM32_FLASH_BASE + offset));
-      setError(err);
-      return;
-    }
-    offset += got;
-    setProgress(PROG_END + (int)((uint64_t)offset * (99 - PROG_END) / size));
-    vTaskDelay(1);
-  }
-
+  LimitedFileStream out(f, STM32_FLASH_SIZE);
+  int got = http.writeToStream(&out);
   f.close();
+  http.end();
 
-  // ---- Boot the new image ----
-  stm32ResetAndRun();
-  s_idcode = 0;
-  snprintf(s_chip, sizeof(s_chip), "not connected");
-
-  setProgress(100);
-  s_error[0] = '\0';
-  s_state = ST_DONE;
-}
-
-static void doErase() {
-  char err[96];
-  s_state = ST_ERASING;
-  setProgress(0);
-
-  if (!ensureTarget(err, sizeof(err))) {
-    setError(err);
-    return;
-  }
-
-  uint32_t total = s_capacity;
-  bool ok = stm32EraseRange(total, [](uint32_t done, uint32_t all) {
-    setProgress((int)((uint64_t)done * 100 / all));
-  }, err, sizeof(err));
+  bool ok = false;
+  if (out.overflow)                     snprintf(err, errLen, "Firmware exceeds %lu B", (unsigned long)STM32_FLASH_SIZE);
+  else if (got < 0)                     snprintf(err, errLen, "HTTP download error: %s", HTTPClient::errorToString(got).c_str());
+  else if (got == 0)                    snprintf(err, errLen, "HTTP payload is empty");
+  else if (len > 0 && got != len)       snprintf(err, errLen, "Download incomplete: %d/%d B", got, len);
+  else                                  ok = true;
 
   if (!ok) {
-    // The core is halted; let the old firmware carry on running.
-    stm32Resume();
-    setError(err);
-    return;
+    LittleFS.remove(FIRMWARE_PATH);
+    return false;
   }
-
-  stm32ResetAndRun();
-  s_idcode = 0;
-  snprintf(s_chip, sizeof(s_chip), "not connected");
-  setProgress(100);
-  s_state = ST_DONE;
+  *outSize = (uint32_t)got;
+  return true;
 }
 
-static void doReset() {
-  char err[96];
-  if (!ensureTarget(err, sizeof(err))) {
-    setError(err);
-    return;
+// ---------------------------------------------------------------------------
+// Worker task: download + SWD flash / SWD reset. Never runs in MQTT callback.
+
+static void flashProgress(const char* stage, uint32_t done, uint32_t total) {
+  static const char* lastStage = nullptr;
+  static int lastPct = -1;
+  int pct = total ? (int)((uint64_t)done * 100 / total) : 100;
+  if (stage != lastStage) { lastStage = stage; lastPct = -1; }
+  if (pct / 25 != lastPct / 25 || pct == 100) {
+    if (pct != lastPct) statusf("flash: %s %d%%", stage, pct);
+    lastPct = pct;
   }
-  stm32ResetAndRun();
-  s_idcode = 0;
-  snprintf(s_chip, sizeof(s_chip), "not connected");
-  s_error[0] = '\0';
-  s_state = ST_DONE;
 }
 
-// Long operations live here so the HTTP handlers never block on SWD.
-static void flashTask(void* arg) {
-  (void)arg;
+static void reportStm32Probe() {
+  static char err[STATUS_LEN - 32];
+  Stm32Info info;
+  if (stm32Probe(&info, err, sizeof(err))) {
+    g_stm32LinkUp = true;
+    g_stm32DpId = info.dpIdcode;
+    statusf("stm32: CONNECTED DP=0x%08lX DEV_ID=0x%03X REV=0x%04X Flash=%luKB RDP=0x%02X",
+            (unsigned long)info.dpIdcode, info.devId, info.revId,
+            (unsigned long)info.flashSizeKB, info.rdpLevel);
+  } else {
+    g_stm32LinkUp = (info.dpIdcode != 0);
+    g_stm32DpId = info.dpIdcode;
+    statusf("stm32: DISCONNECTED - %s", err);
+  }
+}
+
+static void workerTask(void*) {
+  static Job job;
+  static char err[STATUS_LEN - 32];
+  bool linkCheckedOnce = false;
+
   for (;;) {
-    uint8_t cmd = 0;
-    if (xQueueReceive(s_cmdQueue, &cmd, portMAX_DELAY) != pdTRUE) continue;
+    if (xQueueReceive(g_jobQueue, &job, pdMS_TO_TICKS(3000)) != pdTRUE) {
+      uint32_t dpId = 0;
+      bool up = stm32CheckLink(&dpId);
+      if (!linkCheckedOnce || up != g_stm32LinkUp || dpId != g_stm32DpId) {
+        linkCheckedOnce = true;
+        g_stm32LinkUp = up;
+        g_stm32DpId = dpId;
+        if (up) statusf("stm32: CONNECTED DP=0x%08lX", (unsigned long)dpId);
+        else    statusf("stm32: DISCONNECTED (no SWD ACK)");
+      }
+      continue;
+    }
+    err[0] = 0;
 
-    // s_busy was already claimed by enqueue().
-    s_error[0] = '\0';
+    if (job.type == JOB_FLASH) {
+      uint32_t t0 = millis();
+      uint32_t size = 0;
+      statusf("flash: downloading %s", job.url);
+      if (!downloadFirmware(job.url, &size, err, sizeof(err))) {
+        statusf("flash: FAILED download - %s", err);
+      } else {
+        statusf("flash: downloaded %lu B, flashing STM32 over SWD", (unsigned long)size);
+        if (stm32FlashFile(FIRMWARE_PATH, flashProgress, err, sizeof(err))) {
+          g_stm32LinkUp = true;
+          statusf("flash: OK %lu B in %lu ms, STM32 running", (unsigned long)size,
+                  (unsigned long)(millis() - t0));
+        } else {
+          statusf("flash: FAILED - %s", err);
+        }
+      }
+    } else if (job.type == JOB_RESET_STM32) {
+      if (stm32Reset(err, sizeof(err))) statusf("reset stm32: OK");
+      else                              statusf("reset stm32: FAILED - %s", err);
+    } else if (job.type == JOB_CHECK_STM32) {
+      reportStm32Probe();
+      linkCheckedOnce = true;
+    }
 
-    if (cmd == CMD_FLASH)      doFlash();
-    else if (cmd == CMD_ERASE) doErase();
-    else                       doReset();
-
-    s_busy = false;
-    vTaskDelay(pdMS_TO_TICKS(10));
+    g_busy = false;
   }
 }
 
-static bool enqueue(uint8_t cmd) {
-  if (s_busy || !s_cmdQueue) return false;
-
-  // Claim the flag before the task can pick the command up, so an /info probe
-  // cannot reach the SWD bus in between.
-  s_busy = true;
-  s_error[0] = '\0';
-  s_progress = 0;
-  s_speedBps = 0;
-  s_state = (cmd == CMD_FLASH) ? ST_PROGRAMMING
-          : (cmd == CMD_ERASE) ? ST_ERASING
-                               : ST_IDLE;
-
-  if (xQueueSend(s_cmdQueue, &cmd, 0) != pdTRUE) {
-    s_busy = false;
+static bool queueJob(JobType type, const char* url) {
+  if (g_busy) {
+    statusf("busy: a flash/reset job is already running, command ignored");
+    return false;
+  }
+  static Job job;
+  job.type = type;
+  strlcpy(job.url, url ? url : "", sizeof(job.url));
+  g_busy = true;
+  if (xQueueSend(g_jobQueue, &job, 0) != pdTRUE) {
+    g_busy = false;
+    statusf("job queue full, command ignored");
     return false;
   }
   return true;
 }
 
-// ---- HTTP -----------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// MQTT
 
-static bool checkAuth() {
-#if AUTH_REQUIRED
-  if (!server.authenticate(OTA_BASIC_AUTH_USER, OTA_BASIC_AUTH_PASS)) {
-    server.requestAuthentication();
-    return false;
+// Accepts: plain URL, JSON {"url":"..."}, or empty/other text (default URL).
+static String extractUrl(const String& payload) {
+  String p = payload;
+  p.trim();
+  if (p.startsWith("{")) {
+    int k = p.indexOf("\"url\"");
+    if (k >= 0) {
+      int colon = p.indexOf(':', k + 5);
+      int q1 = colon >= 0 ? p.indexOf('"', colon + 1) : -1;
+      int q2 = q1 >= 0 ? p.indexOf('"', q1 + 1) : -1;
+      if (q1 >= 0 && q2 > q1) return p.substring(q1 + 1, q2);
+    }
+    return String(FIRMWARE_DEFAULT_URL);
   }
+  if (p.startsWith("http://") || p.startsWith("https://")) return p;
+  return String(FIRMWARE_DEFAULT_URL);
+}
+
+static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
+  String msg;
+  msg.reserve(length);
+  for (unsigned int i = 0; i < length; i++) msg += (char)payload[i];
+  Serial.printf("[MQTT] <- %s : %s\n", topic, msg.c_str());
+
+  if (strcmp(topic, TOPIC_FLASH_STM32) == 0) {
+    String url = extractUrl(msg);
+    if (url.length() == 0) {
+      statusf("flash: no .bin URL in payload and FIRMWARE_DEFAULT_URL is empty");
+      return;
+    }
+    queueJob(JOB_FLASH, url.c_str());
+  } else if (strcmp(topic, TOPIC_RESET_STM32) == 0) {
+    queueJob(JOB_RESET_STM32, nullptr);
+  } else if (strcmp(topic, TOPIC_CHECK_STM32) == 0) {
+    queueJob(JOB_CHECK_STM32, nullptr);
+  } else if (strcmp(topic, TOPIC_RESET_EC600N) == 0) {
+#if EC600N_RST_PIN >= 0
+    digitalWrite(EC600N_RST_PIN, EC600N_RST_ACTIVE_LEVEL);
+    g_ecResetUntil = millis() + EC600N_RST_PULSE_MS;
+    if (g_ecResetUntil == 0) g_ecResetUntil = 1;
+    statusf("reset ec600n: pulse %d ms", EC600N_RST_PULSE_MS);
+#else
+    statusf("reset ec600n: EC600N_RST_PIN not configured");
 #endif
+  } else if (strcmp(topic, TOPIC_RESET_ESP32) == 0) {
+    if (g_busy) {
+      statusf("reset esp32: refused, flash job in progress");
+      return;
+    }
+    statusf("reset esp32: restarting");
+    g_restartAt = millis() + 500;
+    if (g_restartAt == 0) g_restartAt = 1;
+  }
+}
+
+static bool mqttConnect() {
+  Serial.printf("[MQTT] connecting to %s:%d as %s ...\n", ESP32_MQTT_BROKER_HOST,
+                ESP32_MQTT_BROKER_PORT, ESP32_MQTT_CLIENT_ID);
+  if (!g_mqtt.connect(ESP32_MQTT_CLIENT_ID, ESP32_MQTT_USERNAME, EC600N_MQTT_PASSWORD)) {
+    char tlsErr[100] = {0};
+    g_mqttNet.lastError(tlsErr, sizeof(tlsErr));
+    Serial.printf("[MQTT] connect failed, state=%d (%s), TLS: %s\n", g_mqtt.state(),
+                  g_mqtt.state() == MQTT_CONNECT_BAD_CREDENTIALS ? "bad credentials" :
+                  g_mqtt.state() == MQTT_CONNECT_UNAUTHORIZED   ? "unauthorized" :
+                  g_mqtt.state() == MQTT_CONNECTION_TIMEOUT     ? "timeout / TLS" :
+                  g_mqtt.state() == MQTT_CONNECT_FAILED         ? "network / TLS" : "other",
+                  tlsErr[0] ? tlsErr : "-");
+    return false;
+  }
+  const char* topics[] = {
+    TOPIC_FLASH_STM32, TOPIC_RESET_STM32, TOPIC_CHECK_STM32,
+    TOPIC_RESET_EC600N, TOPIC_RESET_ESP32
+  };
+  for (const char* t : topics) {
+    bool ok = g_mqtt.subscribe(t, 1);
+    Serial.printf("[MQTT] subscribe %s %s\n", t, ok ? "OK" : "FAILED");
+  }
+  if (g_stm32LinkUp) {
+    statusf("online %s ip=%s stm32=CONNECTED(0x%08lX)", ESP32_DEVICE_ID,
+            WiFi.localIP().toString().c_str(), (unsigned long)g_stm32DpId);
+  } else {
+    statusf("online %s ip=%s stm32=DISCONNECTED", ESP32_DEVICE_ID,
+            WiFi.localIP().toString().c_str());
+  }
   return true;
 }
 
-static void handleRoot() {
-  if (!checkAuth()) return;
-  File f = LittleFS.open("/index.html", "r");
-  if (!f) {
-    server.send(500, "text/plain", "index.html missing (run 'pio run -t uploadfs')");
+static void serviceMqtt(uint32_t now) {
+  if (g_mqtt.connected()) {
+    g_mqtt.loop();
     return;
   }
-  server.streamFile(f, "text/html");
-  f.close();
-}
+  if (g_mqttUp) {
+    g_mqttUp = false;
+    Serial.printf("[MQTT] disconnected (state=%d)\n", g_mqtt.state());
+    g_mqttNextAttempt = now + g_mqttBackoff;
+    return;
+  }
+  if ((int32_t)(now - g_mqttNextAttempt) < 0) return;
 
-static void handleUploadData() {
-  HTTPUpload& up = server.upload();
-
-  if (up.status == UPLOAD_FILE_START) {
-    s_uploadReject = false;
-    s_uploadBytes = 0;
-
-    if (s_busy) {
-      s_uploadReject = true;
-      return;
-    }
-    s_state = ST_RECEIVING;
-    s_progress = 0;
-    s_error[0] = '\0';
-
-    LittleFS.remove(UPLOAD_PATH);
-    s_upload = LittleFS.open(UPLOAD_PATH, "w");
-    if (!s_upload) {
-      s_uploadReject = true;
-      setError("cannot open LittleFS for writing");
-    }
-  } else if (up.status == UPLOAD_FILE_WRITE) {
-    if (s_uploadReject) return;
-
-    s_uploadBytes += up.currentSize;
-    if (s_uploadBytes > s_capacity) {
-      s_uploadReject = true;
-      s_upload.close();
-      LittleFS.remove(UPLOAD_PATH);
-      setError("file exceeds target flash size");
-      return;
-    }
-    if (s_upload && s_upload.write(up.buf, up.currentSize) != up.currentSize) {
-      s_uploadReject = true;
-      s_upload.close();
-      setError("LittleFS write failed (disk full?)");
-    }
-  } else if (up.status == UPLOAD_FILE_END) {
-    if (s_upload) s_upload.close();
-  } else if (up.status == UPLOAD_FILE_ABORTED) {
-    if (s_upload) s_upload.close();
-    s_uploadReject = true;
-    setError("upload aborted");
+  if (mqttConnect()) {
+    g_mqttUp = true;
+    g_mqttBackoff = MQTT_BACKOFF_MIN_MS;
+  } else {
+    g_mqttNextAttempt = millis() + g_mqttBackoff;
+    Serial.printf("[MQTT] retry in %lu ms\n", (unsigned long)g_mqttBackoff);
+    g_mqttBackoff = min<uint32_t>(g_mqttBackoff * 2, MQTT_BACKOFF_MAX_MS);
   }
 }
 
-static void handleUploadDone() {
-  if (!checkAuth()) return;
+// ---------------------------------------------------------------------------
+// WiFi STA
 
-  if (s_uploadReject) {
-    server.send(400, "application/json", "{\"ok\":false}");
-    return;
-  }
-  if (s_uploadBytes == 0) {
-    setError("empty file");
-    server.send(400, "application/json", "{\"ok\":false}");
-    return;
-  }
-
-  if (!enqueue(CMD_FLASH)) {
-    server.send(409, "application/json", "{\"ok\":false,\"error\":\"busy\"}");
-    return;
-  }
-  server.send(200, "application/json", "{\"ok\":true}");
-}
-
-static void handleStatus() {
-  if (!checkAuth()) return;
-
-  const char* state = "idle";
-  switch (s_state) {
-    case ST_RECEIVING:   state = "receiving"; break;
-    case ST_ERASING:     state = "erasing"; break;
-    case ST_PROGRAMMING: state = "programming"; break;
-    case ST_VERIFYING:   state = "verifying"; break;
-    case ST_DONE:        state = "done"; break;
-    case ST_ERROR:       state = "error"; break;
-    default:             state = "idle"; break;
-  }
-
-  char json[320];
-  snprintf(json, sizeof(json),
-           "{\"state\":\"%s\",\"progress\":%d,\"busy\":%s,"
-           "\"idcode\":\"0x%08X\",\"chip\":\"%s\",\"flash\":%u,"
-           "\"speed\":%u,\"error\":\"%s\"}",
-           state, (int)s_progress, s_busy ? "true" : "false",
-           (unsigned)s_idcode, s_chip, (unsigned)s_capacity,
-           (unsigned)s_speedBps, s_error);
-
-  server.send(200, "application/json", json);
-}
-
-static void handleInfo() {
-  if (!checkAuth()) return;
-
-  // The flash task owns the SWD bus while an operation is running.
-  if (s_busy) {
-    server.send(409, "application/json", "{\"ok\":false,\"error\":\"busy\"}");
-    return;
-  }
-
-  char err[96];
-  char json[224];
-  if (!probeAndResume(err, sizeof(err))) {
-    snprintf(json, sizeof(json),
-             "{\"ok\":false,\"error\":\"%s\"}", err);
-    server.send(503, "application/json", json);
-    return;
-  }
-
-  snprintf(json, sizeof(json),
-           "{\"ok\":true,\"idcode\":\"0x%08X\",\"chip\":\"%s\","
-           "\"flash\":%u,\"base\":\"0x%08X\"}",
-           (unsigned)s_idcode, s_chip, (unsigned)s_capacity,
-           (unsigned)STM32_FLASH_BASE);
-  server.send(200, "application/json", json);
-}
-
-static void handleErase() {
-  if (!checkAuth()) return;
-  if (!enqueue(CMD_ERASE)) {
-    server.send(409, "application/json", "{\"ok\":false,\"error\":\"busy\"}");
-    return;
-  }
-  server.send(200, "application/json", "{\"ok\":true}");
-}
-
-static void handleReset() {
-  if (!checkAuth()) return;
-  if (!enqueue(CMD_RESET)) {
-    server.send(409, "application/json", "{\"ok\":false,\"error\":\"busy\"}");
-    return;
-  }
-  server.send(200, "application/json", "{\"ok\":true}");
-}
-
-// ---- Setup ---------------------------------------------------------------
-
-static void startAccessPoint() {
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(AP_SSID, strlen(AP_PASSWORD) ? AP_PASSWORD : nullptr);
-  Serial.printf("AP started: %s  ->  http://%s/\n",
-                AP_SSID, WiFi.softAPIP().toString().c_str());
-}
-
-static bool connectSta() {
-  if (strlen(WIFI_SSID) == 0 || strcmp(WIFI_SSID, "YOUR_WIFI") == 0) {
-    return false;
-  }
-
-  WiFi.mode(WIFI_STA);
-  // Set DHCP hostname before WiFi.begin() so the router lists MDNS_HOSTNAME.
-  WiFi.setHostname(MDNS_HOSTNAME);
+static void wifiBegin() {
+  Serial.printf("[WiFi] connecting to \"%s\" ...\n", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  uint32_t deadline = millis() + STA_TIMEOUT_MS;
-  while (WiFi.status() != WL_CONNECTED && (int32_t)(millis() - deadline) < 0) {
-    delay(250);
-    Serial.print('.');
-  }
-  Serial.println();
-
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("STA connect failed, using AP fallback");
-    return false;
-  }
-
-  Serial.print("Connected: http://");
-  Serial.println(WiFi.localIP());
-  return true;
+  g_lastWifiAttempt = millis();
 }
 
-static void startMdns() {
-  if (MDNS.begin(MDNS_HOSTNAME)) {
-    MDNS.addService("http", "tcp", 80);
-    Serial.printf("mDNS: http://%s.local/\n", MDNS_HOSTNAME);
-  } else {
-    Serial.println("mDNS start failed");
+static void serviceWifi(uint32_t now) {
+  const bool up = WiFi.status() == WL_CONNECTED;
+  if (up && !g_wifiUp) {
+    Serial.printf("[WiFi] connected, IP %s RSSI %d dBm\n",
+                  WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    g_wifiPulseUntil = now + LED_WIFI_PULSE_MS;
+    g_wifiUp = true;
+    g_mqttBackoff = MQTT_BACKOFF_MIN_MS;
+    g_mqttNextAttempt = now;
+  } else if (!up && g_wifiUp) {
+    Serial.println("[WiFi] connection lost");
+    g_wifiUp = false;
+    g_mqttUp = false;
+    g_mqtt.disconnect();
+    g_lastWifiAttempt = now;
+  }
+  if (!up && now - g_lastWifiAttempt > WIFI_RETRY_INTERVAL_MS) {
+    WiFi.disconnect();
+    wifiBegin();
   }
 }
 
-static void probeTarget() {
-  char err[96];
-  if (probeAndResume(err, sizeof(err))) {
-    Serial.printf("Target: %s  IDCODE=0x%08X  flash=%u KB\n",
-                  s_chip, (unsigned)s_idcode, (unsigned)(s_capacity / 1024));
-  } else {
-    Serial.printf("Target not detected: %s\n", err);
-    s_error[0] = '\0';
-    s_state = ST_IDLE;
+// ---------------------------------------------------------------------------
+// Serial debug commands (optional, via USB monitor 115200)
+
+static void serviceSerial() {
+  static char line[64];
+  static size_t pos = 0;
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c != '\n') {
+      if (pos + 1 < sizeof(line)) line[pos++] = c;
+      continue;
+    }
+    line[pos] = 0;
+    pos = 0;
+    String cmd(line);
+    cmd.trim();
+    cmd.toLowerCase();
+    if (cmd.length() == 0) continue;
+
+    if (cmd == "check" || cmd == "c") {
+      queueJob(JOB_CHECK_STM32, nullptr);
+    } else if (cmd == "reset") {
+      queueJob(JOB_RESET_STM32, nullptr);
+    } else if (cmd == "status" || cmd == "s") {
+      Serial.printf("[INFO] WiFi=%s IP=%s MQTT=%s STM32=%s DP=0x%08lX busy=%d\n",
+                    g_wifiUp ? "UP" : "DOWN",
+                    g_wifiUp ? WiFi.localIP().toString().c_str() : "-",
+                    g_mqttUp ? "UP" : "DOWN",
+                    g_stm32LinkUp ? "CONNECTED" : "DISCONNECTED",
+                    (unsigned long)g_stm32DpId, (int)g_busy);
+    } else {
+      Serial.println("[HELP] commands: check (probe STM32), status, reset");
+    }
   }
 }
+
+// ---------------------------------------------------------------------------
 
 void setup() {
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, !LED_ON_LEVEL);       // LED D2 off at boot
+
   Serial.begin(115200);
-  delay(200);
+  delay(100);
   Serial.println();
-  Serial.println("ESP32 -> STM32 SWD flasher");
+  Serial.println("=== ESP32 -> STM32F401 remote SWD programmer (MQTTS + HTTP) ===");
+
+#if EC600N_RST_PIN >= 0
+  pinMode(EC600N_RST_PIN, OUTPUT);
+  digitalWrite(EC600N_RST_PIN, !EC600N_RST_ACTIVE_LEVEL);
+#endif
+#if STM32_NRST_PIN >= 0
+  pinMode(STM32_NRST_PIN, INPUT);             // released (open-drain style)
+#endif
+  swdRelease();                               // don't disturb target at boot
 
   if (!LittleFS.begin(true)) {
-    Serial.println("LittleFS mount failed");
+    Serial.println("[FS] LittleFS mount failed - downloads will fail");
+  } else {
+    Serial.printf("[FS] LittleFS %u/%u bytes used\n", (unsigned)LittleFS.usedBytes(),
+                  (unsigned)LittleFS.totalBytes());
   }
 
-  s_cmdQueue = xQueueCreate(4, sizeof(uint8_t));
-  // Same core and same priority as loopTask(): equal-priority tasks time-slice,
-  // so /status keeps answering while the flashing runs.
-  xTaskCreatePinnedToCore(flashTask, "flash", 8192, nullptr, 1, nullptr, 1);
+  g_jobQueue = xQueueCreate(1, sizeof(Job));
+  g_statusQueue = xQueueCreate(24, STATUS_LEN);
+  xTaskCreatePinnedToCore(ledTask, "led", 2048, nullptr, 1, nullptr, 1);
+  xTaskCreatePinnedToCore(workerTask, "flash", 12288, nullptr, 1, nullptr, 1);
 
-  bool sta = connectSta();
-  if (!sta) startAccessPoint();
-  startMdns();
+#if MQTT_TLS_INSECURE
+  g_mqttNet.setInsecure();
+#else
+  g_mqttNet.setCACert(MQTT_ROOT_CA);
+#endif
+  g_mqttNet.setHandshakeTimeout(MQTT_TLS_HANDSHAKE_SEC);
+  g_mqtt.setServer(ESP32_MQTT_BROKER_HOST, ESP32_MQTT_BROKER_PORT);
+  g_mqtt.setKeepAlive(EC600N_MQTT_KEEPALIVE_SEC);
+  g_mqtt.setSocketTimeout(MQTT_TLS_HANDSHAKE_SEC);
+  g_mqtt.setBufferSize(1024);
+  g_mqtt.setCallback(onMqttMessage);
 
-  probeTarget();
-
-  server.on("/", HTTP_GET, handleRoot);
-  server.on("/info", HTTP_GET, handleInfo);
-  server.on("/status", HTTP_GET, handleStatus);
-  server.on("/upload", HTTP_POST, handleUploadDone, handleUploadData);
-  server.on("/erase", HTTP_POST, handleErase);
-  server.on("/reset", HTTP_POST, handleReset);
-  server.onNotFound([]() {
-    server.send(404, "text/plain", "not found");
-  });
-  server.begin();
-
-  Serial.println("HTTP server ready");
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);                        // STA only: no AP, no web server
+  WiFi.setAutoReconnect(true);
+  wifiBegin();
 }
 
 void loop() {
-  server.handleClient();
-  delay(1);
+  const uint32_t now = millis();
+
+  serviceWifi(now);
+  if (g_wifiUp) serviceMqtt(now);
+  publishPendingStatus();
+  serviceSerial();
+
+#if EC600N_RST_PIN >= 0
+  if (g_ecResetUntil && (int32_t)(now - g_ecResetUntil) >= 0) {
+    digitalWrite(EC600N_RST_PIN, !EC600N_RST_ACTIVE_LEVEL);
+    g_ecResetUntil = 0;
+    Serial.println("[EC600N] reset pulse done");
+  }
+#endif
+
+  if (g_restartAt && (int32_t)(now - g_restartAt) >= 0) {
+    publishPendingStatus();
+    g_mqtt.disconnect();
+    delay(100);
+    ESP.restart();
+  }
+
+  delay(5);
 }

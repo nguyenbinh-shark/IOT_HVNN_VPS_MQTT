@@ -8,34 +8,34 @@
 		},
 		"paths" : 
 		{
-			"cmake" : "C:/Strawberry/c/bin/cmake.exe",
-			"cpack" : "C:/Strawberry/c/bin/cpack.exe",
-			"ctest" : "C:/Strawberry/c/bin/ctest.exe",
-			"root" : "C:/Strawberry/c/share/cmake-3.29"
+			"cmake" : "C:/Users/ADMIN/AppData/Local/stm32cube/bundles/cmake/4.0.1+st.3/bin/cmake.exe",
+			"cpack" : "C:/Users/ADMIN/AppData/Local/stm32cube/bundles/cmake/4.0.1+st.3/bin/cpack.exe",
+			"ctest" : "C:/Users/ADMIN/AppData/Local/stm32cube/bundles/cmake/4.0.1+st.3/bin/ctest.exe",
+			"root" : "C:/Users/ADMIN/AppData/Local/stm32cube/bundles/cmake/4.0.1+st.3/share/cmake-4.0"
 		},
 		"version" : 
 		{
 			"isDirty" : false,
-			"major" : 3,
-			"minor" : 29,
-			"patch" : 2,
-			"string" : "3.29.2",
+			"major" : 4,
+			"minor" : 0,
+			"patch" : 1,
+			"string" : "4.0.1",
 			"suffix" : ""
 		}
 	},
 	"objects" : 
 	[
 		{
-			"jsonFile" : "codemodel-v2-37f6b207a7a073b2f236.json",
+			"jsonFile" : "codemodel-v2-ea4b770a1bd16e1ef5c6.json",
 			"kind" : "codemodel",
 			"version" : 
 			{
 				"major" : 2,
-				"minor" : 7
+				"minor" : 8
 			}
 		},
 		{
-			"jsonFile" : "cache-v2-ed193849f3bb6f9c613a.json",
+			"jsonFile" : "cache-v2-f03d5c61e77218d8124f.json",
 			"kind" : "cache",
 			"version" : 
 			{
@@ -44,12 +44,12 @@
 			}
 		},
 		{
-			"jsonFile" : "cmakeFiles-v1-21c8b5d26b83361d66d8.json",
+			"jsonFile" : "cmakeFiles-v1-0cfc96b873d7cf3466ac.json",
 			"kind" : "cmakeFiles",
 			"version" : 
 			{
 				"major" : 1,
-				"minor" : 0
+				"minor" : 1
 			}
 		},
 		{
@@ -90,7 +90,7 @@
 				"responses" : 
 				[
 					{
-						"jsonFile" : "cache-v2-ed193849f3bb6f9c613a.json",
+						"jsonFile" : "cache-v2-f03d5c61e77218d8124f.json",
 						"kind" : "cache",
 						"version" : 
 						{
@@ -99,12 +99,12 @@
 						}
 					},
 					{
-						"jsonFile" : "codemodel-v2-37f6b207a7a073b2f236.json",
+						"jsonFile" : "codemodel-v2-ea4b770a1bd16e1ef5c6.json",
 						"kind" : "codemodel",
 						"version" : 
 						{
 							"major" : 2,
-							"minor" : 7
+							"minor" : 8
 						}
 					},
 					{
@@ -117,12 +117,12 @@
 						}
 					},
 					{
-						"jsonFile" : "cmakeFiles-v1-21c8b5d26b83361d66d8.json",
+						"jsonFile" : "cmakeFiles-v1-0cfc96b873d7cf3466ac.json",
 						"kind" : "cmakeFiles",
 						"version" : 
 						{
 							"major" : 1,
-							"minor" : 0
+							"minor" : 1
 						}
 					}
 				]

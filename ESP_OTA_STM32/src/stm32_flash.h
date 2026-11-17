@@ -2,41 +2,33 @@
 
 #include <Arduino.h>
 
-#define STM32_FLASH_BASE   0x08000000UL
-#define STM32_DBGMCU_IDCODE 0xE0042000UL
-#define STM32_FLASH_SIZE_REG 0x1FFF7A22UL
-
 struct Stm32Info {
-  uint32_t idcode;
+  uint32_t dpIdcode;
+  uint32_t dbgIdcode;
   uint16_t devId;
   uint16_t revId;
-  uint32_t flashSize;     // bytes, from the factory size register
-  char     name[28];
-  bool     rdpActive;
+  uint32_t flashSizeKB;
+  uint8_t  rdpLevel;     // 0xAA = level 0 (unprotected)
 };
 
-typedef void (*Stm32ProgressFn)(uint32_t done, uint32_t total);
+typedef void (*Stm32ProgressFn)(const char* stage, uint32_t done, uint32_t total);
 
-// Connect over SWD, power up the debug domain, halt the core and identify the
-// chip. On failure returns false and fills err with a human-readable reason.
-// The core is left halted; call stm32Resume() to let it continue.
+// Lightweight SWD link check (reads DP IDCODE only, does not halt core).
+bool stm32CheckLink(uint32_t* dpIdOut);
+
+// Full SWD probe: connect, read DP/DBGMCU/flash size/RDP, then release core
+// running. Fills info and returns true if target is an accessible STM32F401.
+bool stm32Probe(Stm32Info* info, char* err, size_t errLen);
+
+// Connect over SWD, power up, halt the core (connect-under-reset fallback if
+// NRST is wired), identify the chip, check RDP and freeze watchdogs.
 bool stm32Connect(Stm32Info* info, char* err, size_t errLen);
 
-// Erase every sector covering [0, length) of the target flash.
-bool stm32EraseRange(uint32_t length, Stm32ProgressFn progress, char* err, size_t errLen);
+// Full job: erase needed sectors, program from LittleFS, verify, reset & run.
+bool stm32FlashFile(const char* path, Stm32ProgressFn progress, char* err, size_t errLen);
 
-// Program one chunk at a flash offset (0 = 0x08000000). The offset must be
-// 4-byte aligned; a short tail chunk is padded with 0xFF (a no-op on erased
-// flash) so arbitrary image sizes work.
-bool stm32ProgramChunk(uint32_t offset, const uint8_t* data, size_t len);
-bool stm32FlushProgram(char* err, size_t errLen);
+// Reset the STM32: SWD AIRCR.SYSRESETREQ, falling back to NRST pulse.
+bool stm32Reset(char* err, size_t errLen);
 
-// Read back a chunk and compare it against the source bytes.
-bool stm32VerifyChunk(uint32_t offset, const uint8_t* data, size_t len);
-
-// Release the core without resetting it (used after a non-destructive probe).
-void stm32Resume();
-
-// Reset the core so it starts running the freshly written image, then release
-// the debug domain.
-void stm32ResetAndRun();
+// Pulse NRST (if STM32_NRST_PIN >= 0).
+void stm32HardReset();
