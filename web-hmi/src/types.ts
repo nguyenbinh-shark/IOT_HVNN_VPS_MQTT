@@ -95,8 +95,8 @@ export interface DeviceInfo {
 
 export interface SystemConfig {
   /** Hàng 1: lịch tưới theo giờ/phút, chế độ dừng (theo thể tích hoặc theo N giây) */
-  scheduleHour: [number, number];
-  scheduleMinute: [number, number];
+  scheduleHour: number[];
+  scheduleMinute: number[];
   row1Mode: Row1StopMode;
   row1DurationSec: number;
   /** Thể tích mục tiêu/tối đa cho 3 hàng (Lít) */

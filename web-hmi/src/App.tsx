@@ -64,6 +64,7 @@ import {
 import OverviewTab from "./components/OverviewTab";
 import LogsTab from "./components/LogsTab";
 import ConfigTab from "./components/ConfigTab";
+import { scheduleError } from "./utils/rowASchedule";
 import { ConfirmActionModal, ConnectBackendModal, CsvExportModal, QuickSummaryModal, SensorInfoModal } from "./components/Modals";
 import DetailedChartModal, { ChartMetric } from "./components/DetailedChartModal";
 import { readRememberedTab, usePagePosition } from "./utils/usePagePosition";
@@ -976,6 +977,11 @@ export default function App() {
       }
       return;
     }
+    const invalidSchedule = scheduleError(config);
+    if (invalidSchedule) {
+      setErrorMsg(invalidSchedule);
+      return;
+    }
     if (mode === "demo") {
       setNotice("[Demo] Đã lưu bộ thông số mới cục bộ.");
       return;
@@ -986,8 +992,10 @@ export default function App() {
     }
     setBusy(true);
     try {
-      await api.saveConfig(deviceId, config);
-      setNotice("Đã gửi thông số mới qua MQTT xuống STM32 (lưu Flash/NVS).");
+      const result = await api.saveConfig(deviceId, config);
+      setNotice(result.mqtt_published
+        ? "Đã lưu cấu hình trên máy chủ và gửi qua MQTT. Cần kiểm tra thiết bị đã nhận và áp dụng lịch mới."
+        : "Đã lưu cấu hình trên máy chủ; chưa gửi được MQTT xuống thiết bị. Hãy kiểm tra kết nối và gửi lại.");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Lưu thông số thất bại");
     } finally {

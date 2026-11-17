@@ -208,7 +208,7 @@ Các giá trị trên là ví dụ cấu hình, không phải yêu cầu áp d�
 
 | Trường | Quy ước |
 |---|---|
-| `scheduleHour`, `scheduleMinute` | Hai lần tưới hàng A; ví dụ `[6,17]` và `[0,0]` là 06:00, 17:00, theo giờ Việt Nam |
+| `scheduleHour`, `scheduleMinute` | Hai mảng cùng độ dài 1–24, tương ứng số lần tưới hàng A/ngày; giờ nguyên 0–23, phút nguyên 0–59, không trùng cặp giờ/phút. Ví dụ `[6,12,17]` / `[0,30,0]` là 06:00, 12:30, 17:00 theo RTC giờ Việt Nam. Cấu hình 2 lần cũ vẫn hợp lệ. |
 | `row1Mode` | `volume`: dừng theo thể tích; `duration`: dừng theo thời gian |
 | `row1DurationSec` | Thời gian tưới hàng A khi chọn duration, giây |
 | `targetL` | `[A,B,C]`, lít mục tiêu/giới hạn mỗi đợt theo logic từng hàng |

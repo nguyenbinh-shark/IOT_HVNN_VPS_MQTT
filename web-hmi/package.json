@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build --outDir dist --emptyOutDir",
     "build:vps": "vite build --mode vps --outDir ../backend/static --emptyOutDir",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:schedule": "node scripts/test-row-a-schedule.mjs"
   },
   "dependencies": {
     "lucide-react": "^1.31.0",

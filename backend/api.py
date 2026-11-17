@@ -130,6 +130,20 @@ class ConfigPublishRequest(BaseModel):
     device_id: str
     config: Dict[str, Any]
 
+    @field_validator("config")
+    @classmethod
+    def validate_row_a_schedule(cls, config):
+        if "scheduleHour" not in config and "scheduleMinute" not in config:
+            return config
+        hours, minutes = config.get("scheduleHour"), config.get("scheduleMinute")
+        if not isinstance(hours, list) or not isinstance(minutes, list) or not 1 <= len(hours) <= 24 or len(hours) != len(minutes):
+            raise ValueError("Hàng A cần 1–24 lịch tưới với số giờ và phút bằng nhau")
+        if any(type(h) is not int or not 0 <= h <= 23 for h in hours) or any(type(m) is not int or not 0 <= m <= 59 for m in minutes):
+            raise ValueError("Giờ tưới phải là số nguyên 0–23, phút 0–59")
+        if len(set(zip(hours, minutes))) != len(hours):
+            raise ValueError("Các giờ tưới Hàng A không được trùng nhau")
+        return config
+
 
 # =================== AUTH & USERS ===================
 

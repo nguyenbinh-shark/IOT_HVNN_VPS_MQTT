@@ -32,6 +32,7 @@ static irrigation_system_state_t s_system = {
 };
 
 static irrigation_config_t s_config = {
+    .scheduleCount     = 2,
     .scheduleHour      = { 6, 17 },
     .scheduleMinute    = { 0, 0 },
     .row1Mode          = "volume",
@@ -58,6 +59,7 @@ static irrigation_event_cb_t s_event_callback = NULL;
 /* Row 1 schedule and timer tracking */
 static int   s_row1_last_triggered_hour = -1;
 static int   s_row1_last_triggered_min  = -1;
+static uint32_t s_row1_last_triggered_date = 0;
 static float s_row1_elapsed_sec         = 0.0f;
 static float s_row1_start_l             = 0.0f;
 
@@ -372,11 +374,18 @@ void irrigation_step_physics(uint32_t delta_ms, const float soil_pct[4], float t
         RTC_TimeTypeDef sTime = {0};
         RTC_DateTypeDef sDate = {0};
         if (rtc_get_time_date(&sTime, &sDate)) {
-            bool slot0_match = (sTime.Hours == s_config.scheduleHour[0] && sTime.Minutes == s_config.scheduleMinute[0]);
-            bool slot1_match = (sTime.Hours == s_config.scheduleHour[1] && sTime.Minutes == s_config.scheduleMinute[1]);
+            bool slot_match = false;
+            for (uint8_t i = 0; i < s_config.scheduleCount; i++) {
+                if (sTime.Hours == s_config.scheduleHour[i] && sTime.Minutes == s_config.scheduleMinute[i]) {
+                    slot_match = true;
+                    break;
+                }
+            }
+            uint32_t date_key = (uint32_t)sDate.Year * 10000u + (uint32_t)sDate.Month * 100u + sDate.Date;
 
-            if (slot0_match || slot1_match) {
-                if (s_row1_last_triggered_min != sTime.Minutes || s_row1_last_triggered_hour != sTime.Hours) {
+            if (slot_match) {
+                if (s_row1_last_triggered_date != date_key || s_row1_last_triggered_min != sTime.Minutes || s_row1_last_triggered_hour != sTime.Hours) {
+                    s_row1_last_triggered_date = date_key;
                     s_row1_last_triggered_hour = sTime.Hours;
                     s_row1_last_triggered_min  = sTime.Minutes;
 
@@ -730,21 +739,28 @@ static uint8_t json_parse_float_array(const char *src, const char *key, float *a
     return count;
 }
 
-static uint8_t json_parse_uint8_array(const char *src, const char *key, uint8_t *arr, uint8_t max_items)
+/* Strict schedule parsing: reject overflow, malformed values and excess slots. */
+static int json_parse_schedule_array(const char *src, const char *key, uint8_t *arr, uint8_t max_value)
 {
     const char *val = json_find_key(src, key);
-    if (!val) return 0;
-    const char *b = strchr(val, '[');
-    if (!b) return 0;
-    b++;
-    uint8_t count = 0;
-    while (*b && *b != ']' && count < max_items) {
-        while (*b && (isspace((unsigned char)*b) || *b == ',')) b++;
-        if (*b == ']') break;
-        arr[count++] = (uint8_t)atoi(b);
-        while (*b && *b != ',' && *b != ']') b++;
+    if (!val) return -1;
+    while (isspace((unsigned char)*val)) val++;
+    if (*val++ != '[') return -1;
+    int count = 0;
+    for (;;) {
+        while (isspace((unsigned char)*val)) val++;
+        if (count >= IRRIGATION_MAX_SCHEDULES || !isdigit((unsigned char)*val)) return -1;
+        /* Bound during parsing so even a very long numeric token cannot wrap. */
+        unsigned int parsed = 0;
+        while (isdigit((unsigned char)*val)) {
+            parsed = parsed * 10u + (unsigned int)(*val++ - '0');
+            if (parsed > max_value) return -1;
+        }
+        arr[count++] = (uint8_t)parsed;
+        while (isspace((unsigned char)*val)) val++;
+        if (*val == ']') return count;
+        if (*val++ != ',') return -1;
     }
-    return count;
 }
 
 static uint8_t json_parse_uint16_array(const char *src, const char *key, uint16_t *arr, uint8_t max_items)
@@ -957,8 +973,21 @@ bool irrigation_handle_config(const char *json_cfg)
 
     ec600n_log("[IRRIGATION CFG] Applying new configuration parameters...\r\n");
 
-    json_parse_uint8_array(json_cfg, "scheduleHour", s_config.scheduleHour, 2);
-    json_parse_uint8_array(json_cfg, "scheduleMinute", s_config.scheduleMinute, 2);
+    if (json_find_key(json_cfg, "scheduleHour") || json_find_key(json_cfg, "scheduleMinute")) {
+        uint8_t hours[IRRIGATION_MAX_SCHEDULES];
+        uint8_t minutes[IRRIGATION_MAX_SCHEDULES];
+        int count = json_parse_schedule_array(json_cfg, "scheduleHour", hours, 23);
+        int minute_count = json_parse_schedule_array(json_cfg, "scheduleMinute", minutes, 59);
+        if (count < 1 || count != minute_count) return false;
+        for (int i = 0; i < count; i++) {
+            for (int j = 0; j < i; j++) {
+                if (hours[i] == hours[j] && minutes[i] == minutes[j]) return false;
+            }
+        }
+        memcpy(s_config.scheduleHour, hours, (size_t)count);
+        memcpy(s_config.scheduleMinute, minutes, (size_t)count);
+        s_config.scheduleCount = (uint8_t)count;
+    }
 
     char row1Mode[16] = {0};
     if (json_parse_string(json_cfg, "row1Mode", row1Mode, sizeof(row1Mode))) {

@@ -116,7 +116,8 @@ Hỗ trợ 2 kiểu bản tin JSON push realtime:
 ### `GET /config?device_id=...` & `POST /config`
 - `GET /config`: trả `{ "device_id": "...", "config": { ... } | null }` (mọi bậc đều xem được).
 - `POST /config` *(chỉ `admin`)*: lưu vào `devices.config_json` và publish (`retain=true`) xuống MQTT topic `iot/devices/{device_id}/config`:
-  - Hàng A: `scheduleHour: [6, 17]`, `scheduleMinute: [0, 0]`, `row1Mode: "volume" | "duration"`, `row1DurationSec: 45`
+  - Hàng A: `scheduleHour` và `scheduleMinute` là hai mảng cùng độ dài **1–24**, mỗi cặp là một lần tưới/ngày (giờ nguyên 0–23, phút nguyên 0–59; không trùng giờ/phút). Ví dụ `[6, 12, 17]` / `[0, 30, 0]` là 06:00, 12:30, 17:00. Cấu hình cũ `[6, 17]` / `[0, 0]` vẫn hợp lệ. `row1Mode: "volume" | "duration"`, `row1DurationSec: 45` áp dụng cho mỗi lần.
+  - Firmware STM32 phải hỗ trợ danh sách 1–24 lịch; firmware cũ chỉ đọc 2 mốc đầu. API lưu và publish cấu hình không phải xác nhận thiết bị đã áp dụng. Cấu hình có lịch sai bị từ chối HTTP 422 trước khi ghi database/publish MQTT.
   - Chung 3 hàng: `targetL: [2.0, 2.0, 2.0]`, `maxSeconds: [900, 900, 900]`
   - Hàng B & C: `low: [35, 38]`, `high: [55, 58]`, `soakSeconds: [1800, 1800]`
   - VPD Hàng C: `vpdHot: 1.5`, `vpdThresholdBoost: 8`, `vpdVolumeBoost: 0.35`

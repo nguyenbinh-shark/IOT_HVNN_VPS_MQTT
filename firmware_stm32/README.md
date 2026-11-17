@@ -218,7 +218,7 @@ cmake --build firmware_stm32/build/Debug
 Khi thiết bị nhận lệnh `{"action": "set_mode", "mode": "auto"}` hoặc khởi động ở chế độ Auto, chu trình tính toán vật lý `irrigation_step_physics()` sẽ đánh giá các điều kiện độc lập cho 3 hàng cây định kỳ mỗi 100ms:
 
 1. **Hàng A (Row 1 — Đối chứng theo Lịch RTC):**
-   * Sử dụng giờ thực từ RTC phần cứng (`sTime.Hours` và `sTime.Minutes`) so sánh với `scheduleHour[0..1]` và `scheduleMinute[0..1]`.
+   * Sử dụng giờ thực từ RTC phần cứng (`sTime.Hours` và `sTime.Minutes`) so sánh với danh sách `scheduleHour` / `scheduleMinute` (1–24 cặp, cùng độ dài, không trùng). `scheduleCount` nội bộ lấy từ độ dài mảng; cấu hình 2 mốc cũ vẫn dùng được. Chặn kích hoạt lặp trong cùng phút và cho phép lịch một lần/ngày chạy lại ngày tiếp theo. Nếu van A còn mở hoặc đang khóa lỗi tại mốc giờ, mốc đó bị bỏ qua, không xếp hàng tưới bù.
    * Cơ chế chốt (Latch): Đảm bảo chỉ kích hoạt tưới đúng 1 lần duy nhất cho mỗi khung giờ đặt trước.
    * Dừng tưới theo 2 chế độ (`row1Mode`):
      - `"duration"`: Tự động đóng van khi chạy đủ `row1DurationSec` giây.

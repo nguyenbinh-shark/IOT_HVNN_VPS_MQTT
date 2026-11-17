@@ -490,7 +490,7 @@ Nút chọn **AUTO / THỦ CÔNG** đặt ở vùng giám sát để người v�
 
 | Hàng cây | Cách tưới được trình bày trên web | Thông tin cần chú ý khi theo dõi |
 | :--- | :--- | :--- |
-| **A — Hẹn giờ** | Bắt đầu theo hai mốc giờ trong ngày; mục tiêu theo thể tích hoặc thời lượng đã chọn | Giờ thiết bị, mốc tưới, số lít hoặc số giây mỗi đợt, giới hạn thời gian |
+| **A — Hẹn giờ** | Chọn 1–24 lần/ngày, đặt giờ riêng từng lần; mục tiêu theo thể tích hoặc thời lượng đã chọn | Giờ thiết bị, số lần/ngày, các mốc tưới, số lít hoặc số giây mỗi đợt, giới hạn thời gian |
 | **B — Độ ẩm đất** | Dùng độ ẩm trung bình của B-1/B-3 để xét bắt đầu và kết thúc tưới, kết hợp giới hạn của từng đợt | Hai số đo đất, ngưỡng thấp/cao, thể tích mục tiêu và thời gian nghỉ thấm |
 | **C — Đất và không khí** | Kết hợp độ ẩm C-1/C-3 với VPD để điều chỉnh ngưỡng và lượng nước khi không khí nóng khô | Số đo đất, nhiệt độ/độ ẩm không khí, ngưỡng VPD và mức bù đã đặt |
 
@@ -584,7 +584,7 @@ Khu vực Cài đặt gom các thông số theo A/B/C để tránh sửa nhầm 
 
 *Hình 5.14. Chỉnh đúng cột của từng phương án tưới. [Mở ảnh lớn](./report_images/section5/s5_14.png).*
 
-**Hàng A — tưới theo giờ:** đặt hai mốc trong ngày; chọn dừng theo thể tích hoặc theo thời lượng; nhập số lít hay số giây tương ứng và giới hạn thời gian tối đa. Khi đổi cách dừng, ô nhập chính đổi theo lựa chọn để người dùng không nhầm lít với giây.
+**Hàng A — tưới theo giờ:** chọn số lần tưới trong ngày (1–24), sau đó đặt giờ riêng từng lần; chọn dừng theo thể tích hoặc theo thời lượng; nhập số lít hay số giây tương ứng và giới hạn thời gian tối đa. Khi đổi cách dừng, ô nhập chính đổi theo lựa chọn để người dùng không nhầm lít với giây. Web và backend từ chối giờ trùng hoặc sai định dạng. Lịch chạy theo RTC của thiết bị khi ở AUTO; cần cập nhật firmware để thực hiện nhiều hơn 2 mốc. Các ảnh chụp trước thay đổi vẫn thể hiện giao diện 2 lịch cũ.
 
 **Hàng B — tưới theo đất:** đặt ngưỡng thấp để xét bắt đầu, ngưỡng cao để xét dừng, thể tích tối đa mỗi đợt, thời gian nghỉ thấm và thời gian chạy tối đa. Hai ngưỡng cần có khoảng cách phù hợp để hệ thống không liên tục bật/tắt quanh cùng một mức.
 
@@ -1268,7 +1268,7 @@ Các giá trị dưới đây là **mặc định trong mã nguồn**, không kh
 
 | Thông số | Giá trị mặc định | Cách hiểu | Tên trong mã để tra cứu |
 | :--- | :--- | :--- | :--- |
-| Giờ tưới A | 06:00 và 17:00 | Hai mốc mỗi ngày | `scheduleHour`, `scheduleMinute` |
+| Giờ tưới A | Mặc định 06:00 và 17:00 | Chọn 1–24 mốc/ngày, mỗi mốc một giờ riêng | `scheduleHour`, `scheduleMinute` |
 | Cách dừng A | Theo lượng nước | Có thể chuyển sang theo thời gian | `row1Mode` |
 | Thời lượng A nếu chọn theo giây | 45 giây | Không dùng làm thời lượng khi chọn theo lít | `row1DurationSec` |
 | Nước mục tiêu A/B/C | Mỗi hàng 2 lít/lần | Giá trị của một lần tưới, khác tổng bộ đếm | `targetL` |

@@ -4,6 +4,7 @@ import type { AppMode, ControlMode, SelectedSensor, SystemConfig, TelemetrySampl
 import HydraulicSchematic from "./HydraulicSchematic";
 import SensorChart from "./SensorChart";
 import WeatherForecastCard from "./WeatherForecastCard";
+import { formatScheduleTime } from "../utils/rowASchedule";
 
 interface OverviewTabProps {
   mode: AppMode;
@@ -104,7 +105,7 @@ export default function OverviewTab({
             title: "Hàng A — Hẹn giờ cố định",
             badge: "Đối chứng",
             badgeCls: "bg-amber-100 text-amber-800",
-            desc: `Lịch ${String(config.scheduleHour[0]).padStart(2, "0")}:${String(config.scheduleMinute[0]).padStart(2, "0")} & ${String(config.scheduleHour[1]).padStart(2, "0")}:${String(config.scheduleMinute[1]).padStart(2, "0")} • ${
+            desc: `${config.scheduleHour.length} lần/ngày: ${config.scheduleHour.map((_, i) => formatScheduleTime(config, i)).join(" • ")} • ${
               config.row1Mode === "duration" ? `Mở ${config.row1DurationSec} giây` : `Mục tiêu ${config.targetL[0]} L`
             }`,
             details: (

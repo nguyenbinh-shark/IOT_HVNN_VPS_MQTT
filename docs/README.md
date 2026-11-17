@@ -5,6 +5,7 @@ Repo nội bộ cho nhóm cộng tác. Thông số kết nối và danh mục AP
 | Tài liệu | Dùng khi |
 |---|---|
 | [README firmware MQTT](README_FIRMWARE_MQTT.md) | Gửi cho người viết firmware; cấu hình broker, 5 topic, payload và kiểm tra tích hợp |
+| [Hướng dẫn sửa firmware: lịch tưới Hàng A](HUONG_DAN_SUA_FIRMWARE_STM32_LICH_TUOI_HANG_A.md) | Bàn giao sửa 1–24 lịch/ngày, bộ đệm MQTT, thuật toán và các ca kiểm tra |
 | [Thông tin hệ thống nội bộ](THONG_TIN_HE_THONG.md) | Tra thông số VPS, MQTT, tài khoản, API và các kênh kết nối; giữ nội dung bản gốc |
 | [Hướng dẫn vận hành VPS](HUONG_DAN_VAN_HANH_VPS.md) | Dùng web, CSV, bảo trì và xử lý lỗi |
 | [Google Drive Apps Script](GOOGLE_DRIVE_APPS_SCRIPT.md) | Cài/cập nhật sao lưu telemetry mỗi 15 phút |

@@ -24,6 +24,7 @@ import type { DeviceInfo, SystemConfig, TelemetrySample, UserAccount, UserRole }
 import { DEFAULT_CONFIG } from "../types";
 import type { BackendApi } from "../services/api";
 import UserManagementPanel from "./UserManagementPanel";
+import { formatScheduleTime, MAX_ROW_A_SCHEDULES, resizeSchedule, scheduleError } from "../utils/rowASchedule";
 
 interface ConfigTabProps {
   api?: BackendApi;
@@ -262,15 +263,15 @@ export default function ConfigTab({
     }
   };
 
-  const formatTime = (idx: 0 | 1) =>
-    `${String(config.scheduleHour[idx]).padStart(2, "0")}:${String(config.scheduleMinute[idx]).padStart(2, "0")}`;
+  const rowAScheduleError = scheduleError(config);
 
-  const updateSchedule = (idx: 0 | 1, value: string) => {
+  const updateSchedule = (idx: number, value: string) => {
+    if (!/^\d{2}:\d{2}$/.test(value)) return;
     const [h, m] = value.split(":").map(Number);
-    if (Number.isNaN(h) || Number.isNaN(m)) return;
+    if (h < 0 || h > 23 || m < 0 || m > 59) return;
     onChange((prev) => {
-      const hours: [number, number] = [...prev.scheduleHour] as [number, number];
-      const mins: [number, number] = [...prev.scheduleMinute] as [number, number];
+      const hours = [...prev.scheduleHour];
+      const mins = [...prev.scheduleMinute];
       hours[idx] = h;
       mins[idx] = m;
       return { ...prev, scheduleHour: hours, scheduleMinute: mins };
@@ -575,7 +576,7 @@ export default function ConfigTab({
           </button>
           <button
             type="button"
-            disabled={!canConfigStm32 || busy}
+            disabled={!canConfigStm32 || busy || !!rowAScheduleError}
             onClick={onSave}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold disabled:opacity-40"
           >
@@ -602,26 +603,35 @@ export default function ConfigTab({
         <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
           <h3 className="text-sm font-bold text-slate-800">Hàng A — Hẹn giờ cố định</h3>
 
+          <label className="block">
+            <span className="text-slate-600 font-semibold block mb-1">Số lần tưới trong ngày:</span>
+            <select
+              value={config.scheduleHour.length}
+              onChange={(e) => onChange((prev) => ({ ...prev, ...resizeSchedule(prev, Number(e.target.value)) }))}
+              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-medium"
+            >
+              {Array.from({ length: MAX_ROW_A_SCHEDULES }, (_, i) => (
+                <option key={i + 1} value={i + 1}>{i + 1} lần/ngày</option>
+              ))}
+            </select>
+          </label>
           <div className="grid grid-cols-2 gap-2.5">
-            <label className="block">
-              <span className="text-slate-600 font-semibold block mb-1">Lịch lần 1:</span>
-              <input
-                type="time"
-                value={formatTime(0)}
-                onChange={(e) => updateSchedule(0, e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-              />
-            </label>
-            <label className="block">
-              <span className="text-slate-600 font-semibold block mb-1">Lịch lần 2:</span>
-              <input
-                type="time"
-                value={formatTime(1)}
-                onChange={(e) => updateSchedule(1, e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-              />
-            </label>
+            {config.scheduleHour.map((_, idx) => (
+              <label key={idx} className="block min-w-0">
+                <span className="text-slate-600 font-semibold block mb-1">Lịch lần {idx + 1}:</span>
+                <input
+                  type="time"
+                  required
+                  value={formatScheduleTime(config, idx)}
+                  onChange={(e) => updateSchedule(idx, e.target.value)}
+                  className="w-full min-w-0 px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                />
+              </label>
+            ))}
           </div>
+          <p className="text-[11px] text-slate-500">Lặp lại hằng ngày theo đồng hồ RTC của thiết bị, khi ở chế độ AUTO. Mỗi mốc giờ chỉ tưới một lần.</p>
+          {config.scheduleHour.length > 2 && <p className="text-[11px] text-amber-700">Lịch từ lần thứ 3 cần firmware STM32 đã cập nhật hỗ trợ nhiều lần tưới.</p>}
+          {rowAScheduleError && <p role="alert" className="text-xs text-red-600">{rowAScheduleError}</p>}
 
           <label className="block">
             <span className="text-slate-600 font-semibold block mb-1">Tiêu chí đóng van theo lịch:</span>

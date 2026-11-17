@@ -39,6 +39,7 @@ extern "C" {
 
 #define IRRIGATION_ROW_COUNT            3
 #define IRRIGATION_SOIL_SENSOR_COUNT    4
+#define IRRIGATION_MAX_SCHEDULES        24
 
 /* Row Operating Mode (README_FIRMWARE_MQTT.md Section 4) */
 typedef enum {
@@ -80,8 +81,9 @@ typedef struct {
 
 /* Configuration parameters from /config (README_FIRMWARE_MQTT.md Section 6) */
 typedef struct {
-    uint8_t  scheduleHour[2];        /* [6, 17] - Morning & afternoon schedule hours */
-    uint8_t  scheduleMinute[2];      /* [0, 0] - Morning & afternoon schedule minutes */
+    uint8_t  scheduleCount;          /* 1..24; derived from the received arrays */
+    uint8_t  scheduleHour[IRRIGATION_MAX_SCHEDULES];
+    uint8_t  scheduleMinute[IRRIGATION_MAX_SCHEDULES];
     char     row1Mode[16];           /* "volume" or "duration" */
     uint16_t row1DurationSec;        /* e.g. 45 seconds */
     float    targetL[3];             /* [A, B, C] Target liters per cycle (e.g. [2.0, 2.0, 2.0]) */

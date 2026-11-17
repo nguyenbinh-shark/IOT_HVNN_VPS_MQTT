@@ -208,7 +208,7 @@ export function getNextRowASchedule(config: SystemConfig, nowMs: number): NextSc
   const now = new Date(nowMs);
   const candidates: { targetMs: number; slotIndex: number; h: number; m: number; isTomorrow: boolean }[] = [];
 
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < config.scheduleHour.length; i++) {
     const h = Number(config.scheduleHour[i] ?? 0);
     const m = Number(config.scheduleMinute[i] ?? 0);
     const todayTarget = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0, 0).getTime();
