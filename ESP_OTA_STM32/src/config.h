@@ -12,8 +12,8 @@
 #ifndef WIFI_PASSWORD
 #define WIFI_PASSWORD             "minhtueee"
 #endif
-#define WIFI_RETRY_INTERVAL_MS    1000    // retry WiFi every 1 s when disconnected
-#define WIFI_CONNECT_TIMEOUT_MS   5000    // safety timeout for an in-progress WiFi attempt
+#define WIFI_RETRY_INTERVAL_MS    3000    // base retry interval when WiFi disconnected
+#define WIFI_CONNECT_TIMEOUT_MS   15000   // safety timeout for DHCP + AP_STA channel switch
 
 // ---- SoftAP (always-available lightweight setup portal at 192.168.4.1) ----
 #define AP_SSID                   "ESP32-SWD-Setup"
@@ -31,7 +31,7 @@
 #define EC600N_MQTT_VERSION       4       /* 4 = MQTT 3.1.1 */
 #define EC600N_MQTT_SSL_ENABLE    1       /* 1 = Enable SSL for MQTT client */
 
-#define MQTT_RETRY_INTERVAL_MS    1000    // retry MQTTS every 1 s when disconnected
+#define MQTT_RETRY_INTERVAL_MS    5000    // base retry interval for MQTTS reconnect
 #define MQTT_TLS_HANDSHAKE_SEC    10
 
 // 1 = skip broker certificate validation (debug only). 0 = verify against

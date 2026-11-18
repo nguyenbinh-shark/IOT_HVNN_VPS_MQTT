@@ -550,25 +550,37 @@ static void configureMqttClient() {
   g_mqtt.setCallback(onMqttMessage);
 }
 
+static uint8_t  g_mqttFailStreak = 0;
+static uint8_t  g_wifiFailStreak = 0;
+
 static void serviceMqtt(uint32_t now) {
   if (g_mqtt.connected()) {
     g_mqtt.loop();
     return;
   }
+  uint32_t baseRetry = max<uint32_t>(g_cfg.mqttRetryMs, 5000UL);
+  uint32_t backoffMs = baseRetry;
+  if (g_mqttFailStreak >= 3)      backoffMs = 30000UL;
+  else if (g_mqttFailStreak == 2) backoffMs = 20000UL;
+  else if (g_mqttFailStreak == 1) backoffMs = 10000UL;
+
   if (g_mqttUp) {
     g_mqttUp = false;
     Serial.printf("[MQTT] disconnected (state=%d), retry in %lu ms\n",
-                  g_mqtt.state(), (unsigned long)g_cfg.mqttRetryMs);
-    g_mqttNextAttempt = now + g_cfg.mqttRetryMs;
+                  g_mqtt.state(), (unsigned long)baseRetry);
+    g_mqttNextAttempt = now + baseRetry;
     return;
   }
   if ((int32_t)(now - g_mqttNextAttempt) < 0) return;
 
   if (mqttConnect()) {
     g_mqttUp = true;
+    g_mqttFailStreak = 0;
   } else {
-    g_mqttNextAttempt = millis() + g_cfg.mqttRetryMs;
-    Serial.printf("[MQTT] retry in %lu ms\n", (unsigned long)g_cfg.mqttRetryMs);
+    if (g_mqttFailStreak < 10) g_mqttFailStreak++;
+    g_mqttNextAttempt = millis() + backoffMs;
+    Serial.printf("[MQTT] retry in %lu ms (streak=%u)\n",
+                  (unsigned long)backoffMs, (unsigned)g_mqttFailStreak);
   }
 }
 
@@ -578,7 +590,7 @@ static void serviceMqtt(uint32_t now) {
 static void wifiBegin() {
   if (g_cfg.wifiSsid[0] == '\0') {
     g_wifiConnecting = false;
-    g_wifiNextAttempt = millis() + g_cfg.wifiRetryMs;
+    g_wifiNextAttempt = millis() + max<uint32_t>(g_cfg.wifiRetryMs, 3000UL);
     return;
   }
   Serial.printf("[WiFi] connecting to \"%s\" ...\n", g_cfg.wifiSsid);
@@ -586,45 +598,66 @@ static void wifiBegin() {
   g_lastWifiAttempt = millis();
   if (WiFi.begin(g_cfg.wifiSsid, g_cfg.wifiPass) == WL_CONNECT_FAILED) {
     g_wifiConnecting = false;
-    g_wifiNextAttempt = millis() + g_cfg.wifiRetryMs;
+    g_wifiNextAttempt = millis() + max<uint32_t>(g_cfg.wifiRetryMs, 3000UL);
   }
 }
 
 static void onWifiEvent(WiFiEvent_t event) {
   if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
     g_wifiConnecting = false;
+    g_wifiFailStreak = 0;
   } else if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
     g_wifiConnecting = false;
+    if (g_wifiFailStreak < 20) g_wifiFailStreak++;
+    uint32_t baseWait = max<uint32_t>(g_cfg.wifiRetryMs, 3000UL);
     uint32_t waitMs = WiFi.softAPgetStationNum() > 0
-                          ? max<uint32_t>(g_cfg.wifiRetryMs, 5000)
-                          : g_cfg.wifiRetryMs;
+                          ? max<uint32_t>(baseWait, 5000UL)
+                          : baseWait;
     g_wifiNextAttempt = millis() + waitMs;
   }
 }
 
+static void startSoftAp();
+
 static void serviceWifi(uint32_t now) {
   const bool up = WiFi.status() == WL_CONNECTED;
+  uint32_t effTimeout = max<uint32_t>(g_cfg.wifiTimeoutMs, 15000UL);
+  uint32_t effRetry   = max<uint32_t>(g_cfg.wifiRetryMs, 3000UL);
+
   if (up && !g_wifiUp) {
     Serial.printf("[WiFi] connected, IP %s RSSI %d dBm\n",
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
     g_wifiConnecting = false;
+    g_wifiFailStreak = 0;
     g_wifiPulseUntil = now + LED_WIFI_PULSE_MS;
     g_wifiUp = true;
     g_mqttNextAttempt = now;
   } else if (!up && g_wifiUp) {
-    Serial.printf("[WiFi] connection lost, retry in %lu ms\n",
-                  (unsigned long)g_cfg.wifiRetryMs);
+    Serial.printf("[WiFi] connection lost, retry in %lu ms\n", (unsigned long)effRetry);
     g_wifiUp = false;
     g_mqttUp = false;
+    g_mqttFailStreak = 0;
     g_mqtt.disconnect();
     g_wifiConnecting = false;
-    g_wifiNextAttempt = now + g_cfg.wifiRetryMs;
+    g_wifiNextAttempt = now + effRetry;
   }
   if (!up) {
-    if (g_wifiConnecting && (now - g_lastWifiAttempt >= g_cfg.wifiTimeoutMs)) {
+    if (g_wifiConnecting && (now - g_lastWifiAttempt >= effTimeout)) {
       g_wifiConnecting = false;
+      if (g_wifiFailStreak < 20) g_wifiFailStreak++;
       WiFi.disconnect(false, false);
-      g_wifiNextAttempt = now;
+      if (g_wifiFailStreak >= 5) {
+        /* Hard-cycle WiFi radio if STA state machine gets stuck across retries */
+        Serial.println("[WiFi] Resetting radio state after 5 failed attempts");
+        g_wifiFailStreak = 0;
+        WiFi.disconnect(false, true);
+        WiFi.mode(WIFI_OFF);
+        delay(100);
+        WiFi.mode(WIFI_AP_STA);
+        WiFi.setSleep(false);
+        startSoftAp();
+      }
+      g_wifiNextAttempt = now + effRetry;
     }
     if (!g_wifiConnecting && (int32_t)(now - g_wifiNextAttempt) >= 0) {
       wifiBegin();
@@ -776,8 +809,10 @@ void setup() {
   configureMqttClient();
 
   WiFi.persistent(false);
-  WiFi.mode(WIFI_AP_STA);
   WiFi.setAutoReconnect(false);
+  WiFi.disconnect(false, true);  // clear stale NVS WiFi STA state on boot
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);          // disable modem sleep to prevent AP+STA drops
   WiFi.onEvent(onWifiEvent);
   startSoftAp();
 
