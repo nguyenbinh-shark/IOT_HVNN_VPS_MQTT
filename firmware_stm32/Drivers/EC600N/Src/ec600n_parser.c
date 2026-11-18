@@ -25,15 +25,22 @@ ec600n_parser_ctx_t g_ec600n_parser;
 void ec600n_log(const char *fmt, ...)
 {
 #if (EC600N_DEBUG_ENABLE == 1)
-    char log_buf[768];
+    static bool s_in_log = false;
+    static char s_log_buf[768];
+    if (s_in_log) return;
+    s_in_log = true;
+
     va_list args;
     va_start(args, fmt);
-    int len = vsnprintf(log_buf, sizeof(log_buf), fmt, args);
+    int len = vsnprintf(s_log_buf, sizeof(s_log_buf), fmt, args);
     va_end(args);
 
-    if (len <= 0) return;
-    if (len >= (int)sizeof(log_buf)) {
-        len = (int)sizeof(log_buf) - 1;
+    if (len <= 0) {
+        s_in_log = false;
+        return;
+    }
+    if (len >= (int)sizeof(s_log_buf)) {
+        len = (int)sizeof(s_log_buf) - 1;
     }
 
 #if (EC600N_DEBUG_USE_USB_CDC == 1)
@@ -43,14 +50,18 @@ void ec600n_log(const char *fmt, ...)
         USBD_CDC_HandleTypeDef *hcdc = (USBD_CDC_HandleTypeDef *)hUsbDeviceFS.pClassData;
         while (hcdc != NULL && hcdc->TxState != 0)
         {
-            if (HAL_GetTick() - start > 20) return; /* Drop packet instead of corrupting ongoing USB transfer */
+            if (HAL_GetTick() - start > 20) {
+                s_in_log = false;
+                return; /* Drop packet instead of corrupting ongoing USB transfer */
+            }
         }
-        memcpy(s_usb_tx_buf, log_buf, (size_t)len);
+        memcpy(s_usb_tx_buf, s_log_buf, (size_t)len);
         CDC_Transmit_FS(s_usb_tx_buf, (uint16_t)len);
     }
 #else
-    printf("%s", log_buf);
+    printf("%s", s_log_buf);
 #endif
+    s_in_log = false;
 #endif
 }
 
@@ -177,11 +188,17 @@ static void handle_parsed_line(const char *line)
     }
 }
 
+__attribute__((weak)) void ec600n_watchdog_kick(void)
+{
+}
+
 void ec600n_parser_process(void)
 {
     static bool s_parsing = false;
     if (s_parsing) return;
     s_parsing = true;
+
+    ec600n_watchdog_kick();
 
     uint8_t b;
     static bool s_in_qmtrecv = false;
@@ -279,14 +296,14 @@ ec600n_err_t ec600n_parser_send_cmd(const char *cmd,
     ec600n_log("[EC600N TX] %s\r\n", cmd);
 #endif
 
-    char full_cmd[EC600N_DMA_TX_BUFFER_SIZE];
-    int len = snprintf(full_cmd, sizeof(full_cmd), "%s\r\n", cmd);
-    if (len <= 0 || (uint16_t)len >= sizeof(full_cmd)) {
+    static char s_full_cmd[512];
+    int len = snprintf(s_full_cmd, sizeof(s_full_cmd), "%s\r\n", cmd);
+    if (len <= 0 || (uint16_t)len >= sizeof(s_full_cmd)) {
         g_ec600n_parser.waiting_response = false;
         return EC600N_ERR_PARAM;
     }
 
-    ec600n_err_t ret = ec600n_uart_send((const uint8_t *)full_cmd, (uint16_t)len, timeout_ms);
+    ec600n_err_t ret = ec600n_uart_send((const uint8_t *)s_full_cmd, (uint16_t)len, timeout_ms);
     if (ret != EC600N_OK) {
         g_ec600n_parser.waiting_response = false;
         return ret;

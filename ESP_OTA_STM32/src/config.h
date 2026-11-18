@@ -7,10 +7,10 @@
 
 // ---- WiFi (STA mode only, existing network) --------------------------------
 #ifndef WIFI_SSID
-#define WIFI_SSID                 "Xuan Phuong"
+#define WIFI_SSID                 "TueMinh"
 #endif
 #ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD             "khongconuocmam"
+#define WIFI_PASSWORD             "minhtueee"
 #endif
 #define WIFI_RETRY_INTERVAL_MS    1000    // retry WiFi every 1 s when disconnected
 #define WIFI_CONNECT_TIMEOUT_MS   5000    // safety timeout for an in-progress WiFi attempt

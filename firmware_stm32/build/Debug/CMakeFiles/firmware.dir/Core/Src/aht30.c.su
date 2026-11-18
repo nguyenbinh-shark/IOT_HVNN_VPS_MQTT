@@ -1,4 +1,4 @@
-D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/aht30.c:19:16:aht30_crc8	24	static
-D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/aht30.c:35:6:aht30_init	32	static
-D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/aht30.c:65:6:aht30_read	64	static
-D:/Project_VSCode/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/aht30.c:122:6:aht30_is_present	4	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/aht30.c:19:16:aht30_crc8	4	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/aht30.c:35:6:aht30_init	32	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/aht30.c:65:6:aht30_read	40	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/aht30.c:122:6:aht30_is_present	0	static

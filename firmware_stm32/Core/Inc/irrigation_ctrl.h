@@ -1,9 +1,9 @@
 /**
   ******************************************************************************
   * @file    irrigation_ctrl.h
-  * @brief   Irrigation Actuator Controller and Backend MQTT Integration for STM32.
-  *          Target: STM32F401CCU6 BlackPill + Quectel EC600N 4G Cat 1 Modem.
-  *          Adheres strictly to README_FIRMWARE_MQTT.md and TESTED_EC600N_DEBUG.md.
+  * @brief   Irrigation Actuator Controller, Round-Robin AUTO Scheduler,
+  *          12-Nozzle Flow Calibration, Flash Persistence, and Backend MQTT
+  *          Integration for STM32F401CCU6 + Quectel EC600N 4G Cat 1 Modem.
   *
   *          Hardware Pin Mapping:
   *            - PB4: Motor Water Pump Relay (HIGH = ON)
@@ -16,11 +16,16 @@
   *            - PA3: ADC1_IN3 (Soil Moisture C-3)
   *            - PC13: LED Heartbeat
   *
-  *          Safety Interlock Rules:
-  *            1. Water pump PB4 is ONLY permitted to run when at least 1 valve is open.
-  *            2. Water pump PB4 is denied if tank is empty (tank_ok == false).
-  *            3. If all open valves are closed while pump is running, pump stops automatically.
-  *            4. Hydraulic sequencing: open valves BEFORE starting pump; stop pump BEFORE closing valves.
+  *          Safety Interlock & Round-Robin AUTO Rules:
+  *            1. Water pump PB4 is ONLY permitted to run when tank_ok == true
+  *               and at least 1 valve is open (in AUTO: strictly 1 valve open).
+  *            2. In AUTO mode, at most 1 row valve is open at any instant;
+  *               rows with pending demand are served round-robin A -> B -> C -> A.
+  *            3. Non-blocking hydraulic sequencing on row switch:
+  *               flush water -> stop pump -> wait -> close old valve -> wait
+  *               -> open new valve -> wait -> start pump.
+  *            4. Water volume is integrated per nozzle from 12 calibrated
+  *               rates (potDripRateLph[3][4]) across both AUTO and MANUAL.
   ******************************************************************************
   */
 
@@ -38,7 +43,23 @@ extern "C" {
 #include <stddef.h>
 
 #define IRRIGATION_ROW_COUNT            3
+#define IRRIGATION_POTS_PER_ROW         4
 #define IRRIGATION_SOIL_SENSOR_COUNT    4
+#define IRRIGATION_MAX_SCHEDULE_SLOTS   24
+
+/* Round-Robin AUTO Slice & Calibration Bounds */
+#define AUTO_SLICE_DEFAULT_SEC          300U
+#define AUTO_SLICE_MIN_SEC              60U
+#define AUTO_SLICE_MAX_SEC              3600U
+#define POT_DRIP_MIN_LPH                0.1f
+#define POT_DRIP_MAX_LPH                20.0f
+#define POT_DRIP_DEFAULT_LPH            2.0f
+
+/* Non-blocking Hydraulic Transition Delays (ms) */
+#define AUTO_PUMP_STOP_WAIT_MS          250U
+#define AUTO_VALVE_CLOSE_WAIT_MS        150U
+#define AUTO_VALVE_OPEN_WAIT_MS         250U
+#define RELAY_SETTLE_BLANKING_MS        500U
 
 /* Row Operating Mode (README_FIRMWARE_MQTT.md Section 4) */
 typedef enum {
@@ -60,11 +81,14 @@ typedef enum {
 
 /* State for each row (A=1, B=2, C=3) */
 typedef struct {
-    uint8_t               id;        /* 1 = Row A, 2 = Row B, 3 = Row C */
-    bool                  valve;     /* Output state: true = OPEN, false = CLOSED */
-    float                 daily_l;   /* Cumulative liters for this row today */
-    float                 flow_lpm;  /* Flow rate in L/min */
-    irrigation_row_mode_t mode;      /* idle, manual, auto, soaking, fault_locked */
+    uint8_t               id;         /* 1 = Row A, 2 = Row B, 3 = Row C */
+    bool                  valve;      /* Output state: true = OPEN, false = CLOSED */
+    float                 daily_l;    /* Cumulative liters for this row today (UTC+7) */
+    float                 flow_lpm;   /* Calibrated flow rate in L/min when active */
+    irrigation_row_mode_t mode;       /* idle, manual, auto, soaking, fault_locked */
+    bool                  pending;    /* Demand exists (running or waiting for slice) */
+    float                 cycle_l;    /* Cumulative liters in current AUTO batch */
+    uint32_t              active_sec; /* Cumulative active watering seconds in current batch */
 } irrigation_row_state_t;
 
 /* Global system state */
@@ -78,26 +102,67 @@ typedef struct {
     irrigation_row_state_t rows[IRRIGATION_ROW_COUNT];
 } irrigation_system_state_t;
 
-/* Configuration parameters from /config (README_FIRMWARE_MQTT.md Section 6) */
+/* Configuration parameters from /config */
 typedef struct {
-    uint8_t  scheduleHour[2];        /* [6, 17] - Morning & afternoon schedule hours */
-    uint8_t  scheduleMinute[2];      /* [0, 0] - Morning & afternoon schedule minutes */
-    char     row1Mode[16];           /* "volume" or "duration" */
-    uint16_t row1DurationSec;        /* e.g. 45 seconds */
-    float    targetL[3];             /* [A, B, C] Target liters per cycle (e.g. [2.0, 2.0, 2.0]) */
-    uint16_t maxSeconds[3];          /* [A, B, C] Max valve open time (e.g. [900, 900, 900]) */
-    float    low[2];                 /* [B, C] Moisture lower threshold % (e.g. [35.0, 38.0]) */
-    float    high[2];                /* [B, C] Moisture upper threshold % (e.g. [55.0, 58.0]) */
-    uint16_t soakSeconds[2];         /* [B, C] Soak interval seconds (e.g. [1800, 1800]) */
-    float    vpdHot;                 /* VPD hot threshold in kPa (e.g. 1.5) */
-    float    vpdThresholdBoost;      /* Soil moisture threshold boost % (e.g. 8.0) */
-    float    vpdVolumeBoost;         /* Volume boost multiplier (e.g. 0.35) */
-    uint16_t soilDry[4];             /* Calibration dry raw ADC [B-1, B-3, C-1, C-3] (e.g. 3100) */
-    uint16_t soilWet[4];             /* Calibration wet raw ADC [B-1, B-3, C-1, C-3] (e.g. 1250) */
-    bool     floatLowLevel;          /* true: LOW level on float sensor = tank empty */
-    uint16_t flowCalPulsesPerL[3];   /* Flow meter pulses per liter [A, B, C] (e.g. 450) */
-    uint16_t noFlowDelaySec;         /* Delay before no-flow alarm in seconds (e.g. 5) */
+    uint8_t  scheduleCount;                                              /* Number of active Row A schedule slots (1..24) */
+    uint8_t  scheduleHour[IRRIGATION_MAX_SCHEDULE_SLOTS];                /* Schedule hours (0..23) */
+    uint8_t  scheduleMinute[IRRIGATION_MAX_SCHEDULE_SLOTS];              /* Schedule minutes (0..59) */
+    char     row1Mode[16];                                               /* "volume" or "duration" */
+    uint16_t row1DurationSec;                                            /* Target active watering seconds for Row A */
+    float    targetL[IRRIGATION_ROW_COUNT];                              /* [A, B, C] Target liters per batch */
+    uint16_t maxSeconds[IRRIGATION_ROW_COUNT];                           /* [A, B, C] Safety max active seconds per batch */
+    float    low[2];                                                     /* [B, C] Moisture lower threshold % */
+    float    high[2];                                                    /* [B, C] Moisture upper threshold % */
+    uint16_t soakSeconds[2];                                             /* [B, C] Soak interval seconds after batch */
+    float    vpdHot;                                                     /* VPD hot threshold in kPa */
+    float    vpdThresholdBoost;                                          /* Soil moisture threshold boost % */
+    float    vpdVolumeBoost;                                             /* Volume boost multiplier */
+    uint16_t soilDry[IRRIGATION_SOIL_SENSOR_COUNT];                      /* Calibration dry raw ADC [B-1, B-3, C-1, C-3] */
+    uint16_t soilWet[IRRIGATION_SOIL_SENSOR_COUNT];                      /* Calibration wet raw ADC [B-1, B-3, C-1, C-3] */
+    bool     floatLowLevel;                                              /* true: LOW level on float sensor = tank empty */
+    uint16_t flowCalPulsesPerL[IRRIGATION_ROW_COUNT];                    /* Flow meter pulses per liter [A, B, C] */
+    uint16_t noFlowDelaySec;                                             /* Delay before no-flow alarm in seconds */
+    uint16_t autoSliceSeconds;                                           /* Max seconds per round-robin slice (60..3600, default 300) */
+    float    potDripRateLph[IRRIGATION_ROW_COUNT][IRRIGATION_POTS_PER_ROW]; /* Calibrated L/h for A-1..C-4 (0.1..20.0) */
+    bool     dripCalibrated;                                             /* true if valid 12-nozzle calibration is active */
+    uint32_t configVersion;                                              /* Monotonic configuration version */
 } irrigation_config_t;
+
+/* Per-row AUTO batch state (Section 5.1) */
+typedef struct {
+    bool     pending;              /* Demand exists (including while waiting for slice) */
+    float    cycle_l;              /* Cumulative liters of entire batch across slices */
+    uint64_t active_ms;            /* Cumulative ms when pump + row valve are active */
+    uint32_t soak_remaining_ms;    /* Remaining soak interval ms for B/C */
+    bool     snapshot_use_duration;/* Snapshot of row1Mode == "duration" at batch start */
+    uint32_t snapshot_duration_ms; /* Snapshot of row1DurationSec * 1000 at batch start */
+    float    snapshot_target_l;    /* Effective targetL captured at batch start */
+    float    snapshot_soil_high;   /* Effective high moisture threshold captured at batch start */
+    uint32_t snapshot_max_ms;      /* Safety maxSeconds * 1000 captured at batch start */
+    uint32_t snapshot_soak_ms;     /* soakSeconds * 1000 captured at batch start */
+    uint32_t job_id;               /* Batch identifier */
+    char     last_reason[64];      /* Last termination / block reason */
+} row_job_t;
+
+/* Non-blocking hydraulic valve transition phases */
+typedef enum {
+    SCHED_PHASE_IDLE = 0,
+    SCHED_PHASE_STOP_PUMP,
+    SCHED_PHASE_CLOSE_OLD_VALVE,
+    SCHED_PHASE_OPEN_NEW_VALVE,
+    SCHED_PHASE_RUNNING
+} auto_sched_phase_t;
+
+/* Round-robin AUTO scheduler state (Section 5.1) */
+typedef struct {
+    int8_t             active_row;       /* -1: none; 0..2: A/B/C */
+    int8_t             target_row;       /* -1: none; 0..2: next row during valve transition */
+    uint8_t            next_row;         /* Starting row index for round-robin search (0..2) */
+    uint32_t           slice_active_ms;  /* Active watering ms in current slice */
+    uint32_t           slice_limit_ms;   /* Captured from autoSliceSeconds * 1000 at slice start */
+    auto_sched_phase_t phase;            /* Hydraulic transition state machine phase */
+    uint32_t           phase_elapsed_ms; /* Elapsed ms in current hydraulic transition phase */
+} auto_scheduler_t;
 
 /* Backward Compatibility Actuator State structure */
 typedef struct {
@@ -129,6 +194,23 @@ void irrigation_get_system_state(irrigation_system_state_t *state);
 const irrigation_config_t* irrigation_get_config(void);
 bool irrigation_is_pump_allowed(bool v1, bool v2, bool v3);
 uint8_t irrigation_get_open_valves_count(bool v1, bool v2, bool v3);
+uint32_t irrigation_get_last_relay_switch_tick(void);
+
+/* -------------------------------------------------------------------------- */
+/* Scheduler, Calibration & Flash Persistence Helpers                         */
+/* -------------------------------------------------------------------------- */
+void     irrigation_get_scheduler_state(auto_scheduler_t *sched_out, row_job_t jobs_out[IRRIGATION_ROW_COUNT]);
+void     irrigation_get_pot_daily_liters(float pot_l_out[IRRIGATION_ROW_COUNT][IRRIGATION_POTS_PER_ROW]);
+void     irrigation_get_pot_cycle_liters(float pot_l_out[IRRIGATION_ROW_COUNT][IRRIGATION_POTS_PER_ROW]);
+float    irrigation_get_row_calibrated_flow_lpm(uint8_t row);
+bool     irrigation_is_row_calibrated(uint8_t row);
+void     irrigation_set_calibrated(bool calibrated);
+bool     irrigation_is_config_saved(void);
+uint32_t irrigation_get_config_version(void);
+bool     irrigation_load_config_from_flash(void);
+bool     irrigation_save_config_to_flash(void);
+void     irrigation_set_sensor_health(const bool soil_ok[IRRIGATION_SOIL_SENSOR_COUNT], bool env_ok);
+void     irrigation_reset_daily_water(uint8_t row);
 
 /* -------------------------------------------------------------------------- */
 /* Hardware Control Helpers                                                   */

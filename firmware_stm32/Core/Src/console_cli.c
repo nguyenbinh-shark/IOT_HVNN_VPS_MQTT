@@ -178,14 +178,33 @@ static void print_status(void)
         ec600n_log(" EC600N Modem : PAUSED (Debug Mode active)\r\n");
     }
 
-    /* Actuator status */
+    /* Actuator & Scheduler status */
     irrigation_system_state_t st;
     irrigation_get_system_state(&st);
-    ec600n_log(" Motor Pump   : %s (Tank: %s)\r\n", st.pump ? "ON" : "OFF", st.tank_ok ? "OK" : "EMPTY");
-    ec600n_log(" Valves (1..3): V1=%s | V2=%s | V3=%s\r\n",
-               st.rows[0].valve ? "OPEN" : "CLOSED",
-               st.rows[1].valve ? "OPEN" : "CLOSED",
-               st.rows[2].valve ? "OPEN" : "CLOSED");
+    const irrigation_config_t *cfg = irrigation_get_config();
+    auto_scheduler_t sched;
+    row_job_t jobs[IRRIGATION_ROW_COUNT];
+    irrigation_get_scheduler_state(&sched, jobs);
+
+    ec600n_log(" Control Mode : %s | Motor Pump: %s (Tank: %s)\r\n",
+               st.control_mode, st.pump ? "ON" : "OFF", st.tank_ok ? "OK" : "EMPTY");
+    ec600n_log(" Valves (1..3): V1=%s (%.4f L, pend=%d) | V2=%s (%.4f L, pend=%d) | V3=%s (%.4f L, pend=%d)\r\n",
+               st.rows[0].valve ? "OPEN" : "CLOSED", st.rows[0].daily_l, jobs[0].pending ? 1 : 0,
+               st.rows[1].valve ? "OPEN" : "CLOSED", st.rows[1].daily_l, jobs[1].pending ? 1 : 0,
+               st.rows[2].valve ? "OPEN" : "CLOSED", st.rows[2].daily_l, jobs[2].pending ? 1 : 0);
+    if (cfg != NULL) {
+        ec600n_log(" AUTO Slice   : %u s (active_row=%d, slice_ms=%lu/%lu) | CfgVer=%lu (Flash=%s)\r\n",
+                   (unsigned int)cfg->autoSliceSeconds,
+                   (int)sched.active_row,
+                   (unsigned long)sched.slice_active_ms,
+                   (unsigned long)sched.slice_limit_ms,
+                   (unsigned long)cfg->configVersion,
+                   irrigation_is_config_saved() ? "SAVED" : "UNSAVED");
+        ec600n_log(" Drip A1..A4  : %.2f, %.2f, %.2f, %.2f L/h | B1..B4: %.2f, %.2f, %.2f, %.2f L/h | C1..C4: %.2f, %.2f, %.2f, %.2f L/h\r\n",
+                   cfg->potDripRateLph[0][0], cfg->potDripRateLph[0][1], cfg->potDripRateLph[0][2], cfg->potDripRateLph[0][3],
+                   cfg->potDripRateLph[1][0], cfg->potDripRateLph[1][1], cfg->potDripRateLph[1][2], cfg->potDripRateLph[1][3],
+                   cfg->potDripRateLph[2][0], cfg->potDripRateLph[2][1], cfg->potDripRateLph[2][2], cfg->potDripRateLph[2][3]);
+    }
     ec600n_log("-----------------------------------------------------------\r\n\r\n");
 }
 

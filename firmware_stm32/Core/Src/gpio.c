@@ -54,7 +54,9 @@ void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOA, PING_ESP32_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(PING_ESP32_GPIO_Port, PING_ESP32_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOA, ESP32_RESET_Pin|EC600N_RESET_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */

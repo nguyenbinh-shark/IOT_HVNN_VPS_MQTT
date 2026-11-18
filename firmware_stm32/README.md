@@ -85,20 +85,22 @@ Mở bất kỳ phần mềm Serial Monitor (VSCode Serial Monitor, Arduino IDE,
 
 ## 3. Thuật toán Xử lý & Bộ lọc Cảm biến
 
-### 3.1 Bộ lọc 2 tầng cho 4 Cảm biến độ ẩm đất (PA0..PA3)
-Tránh xung nhiễu điện áp cao tần khi modem 4G phát công suất RF (đặc biệt khi truyền gói tin TCP/TLS) hoặc khi cuộn hút rơ-le bơm đóng/ngắt:
-1. **Tầng 1 — Lọc loại bỏ ngoại lai (Trimmed Mean Filter):**
-   * Lấy liên tiếp **16 mẫu ADC** cho mỗi kênh với thời gian trễ nạp tụ `ADC_SAMPLETIME_84CYCLES`.
-   * Sử dụng thuật toán sắp xếp chèn (Insertion Sort) 16 mẫu theo thứ tự tăng dần.
-   * Cắt bỏ **2 mẫu nhỏ nhất** và **2 mẫu lớn nhất** (loại bỏ hoàn toàn các đỉnh gai nhiễu điện áp đột biến).
-   * Lấy trung bình cộng của **12 mẫu ở giữa**.
-2. **Tầng 2 — Bộ lọc thông thấp hàm mũ (Exponential Moving Average - EMA):**
+### 3.1 Bộ lọc 2 tầng & Bảo vệ Nhiễu rơ-le cho 4 Cảm biến độ ẩm đất (PA0..PA3)
+Tránh xung nhiễu điện áp cao tần khi modem 4G phát công suất RF hoặc khi cuộn hút rơ-le bơm/van đóng/ngắt làm sụt giá trị cảm biến về `0`:
+1. **Cửa sổ làm lặng chuyển mạch rơ-le (Relay Settling Blanking `500ms`):**
+   * Ngay khi bất kỳ rơ-le bơm hoặc van nào đóng/ngắt, firmware khóa đọc ADC1 & I2C1 trong `500ms` và giữ nguyên giá trị EMA hợp lệ gần nhất.
+   * Chỉ cập nhật đường nền tham chiếu (`s_baseline_raw`) khi **tất cả 4 rơ-le đều tắt**; khi rơ-le bật, firmware đo độ lệch điện áp nguồn/GND giới hạn an toàn trong `[-400 .. +600]` ADC counts.
+   * Từ chối các mẫu xung nhiễu cực trị (`raw < 80` hoặc `raw > 4020`) và xung nhảy bậc đột ngột (`> 600` counts) để cảm biến không bao giờ bị kéo về `0%`.
+2. **Tầng 1 — Lọc loại bỏ ngoại lai (Trimmed Mean Filter):**
+   * Lấy liên tiếp **16 mẫu ADC** cho mỗi kênh (`ADC_SAMPLETIME_480CYCLES`, kèm 2 lần đọc xả tụ Sample & Hold).
+   * Sắp xếp 16 mẫu tăng dần, cắt bỏ **2 mẫu nhỏ nhất** và **2 mẫu lớn nhất**, lấy trung bình cộng **12 mẫu ở giữa**.
+3. **Tầng 2 — Bộ lọc thông thấp hàm mũ (Exponential Moving Average - EMA):**
    $$\text{Soil}_{\text{filtered}} = 0.30 \times \text{Soil}_{\text{mới}} + 0.70 \times \text{Soil}_{\text{cũ}}$$
-   * Giúp đường cong độ ẩm biến thiên mượt mà, không bị hiện tượng nhảy số giật cục giữa các chu kỳ.
 
 ### 3.2 Driver Cảm biến AHT30 & Tính toán VPD (I2C1 PB6/PB7)
 * Giao tiếp chuẩn I2C tốc độ 100kHz, địa chỉ 7-bit `0x38` (địa chỉ 8-bit HAL `0x70`).
-* Tự động kiểm tra trạng thái hiệu chuẩn (Calibration bit `0x08`), gửi lệnh kích hoạt đo `0xAC 0x33 0x00`, chờ 80ms và giải mã 6 bytes dữ liệu thô (20-bit RH và 20-bit Nhiệt độ).
+* Tự động kiểm tra trạng thái hiệu chuẩn (`0x08`), gửi lệnh kích hoạt đo `0xAC 0x33 0x00`, chờ 80ms và giải mã 6 bytes dữ liệu thô (20-bit RH và 20-bit Nhiệt độ).
+* Bỏ qua chu kỳ đọc trong cửa sổ `500ms` sau khi chuyển mạch rơ-le; nếu bus I2C1 bị treo do nhiễu EMI quá 5 lần liên tiếp, firmware tự động `DeInit` / `Init` lại I2C1 và AHT30 mà vẫn giữ giá trị đo hợp lệ cuối cùng.
 * **Tính toán chỉ số thâm hụt áp suất hơi nước VPD (Vapor Pressure Deficit):**
   $$e_s = 0.6108 \times \exp\left(\frac{17.27 \times T}{T + 237.3}\right) \quad (\text{kPa})$$
   $$e_a = e_s \times \left(\frac{RH}{100}\right) \quad (\text{kPa})$$
@@ -137,25 +139,26 @@ Firmware tích hợp toàn diện ngoại vi RTC phần cứng độc lập sử
 Để bảo vệ đường ống không bị nổ và máy bơm không bị cháy do chạy quá áp hoặc chạy khô, firmware tích hợp bộ luật khóa liên động cấp phần cứng và mô hình đo lưu lượng:
 
 1. **Luật an toàn Bơm (PB4):**
-   * Động cơ bơm **CHỈ ĐƯỢC PHÉP CHẠY** khi thỏa mãn đồng thời 2 điều kiện:
+   * Động cơ bơm **CHỈ ĐƯỢC PHÉP CHẠY** khi thỏa mãn đồng thời:
      1. Bồn nước còn nước (`tank_ok = true`).
-     2. Có **ít nhất 1 van** và **tối đa 3 van** đang mở (`1 <= open_valves <= 3`).
-   * Nếu tất cả các van đều đóng mà có lệnh bật bơm $\rightarrow$ Firmware từ chối kích hoạt bơm và gửi cảnh báo `INTERLOCK_TRIPPED`.
+     2. Có van đang mở (`1 <= open_valves <= 3` ở chế độ `manual`, và **nghiêm ngặt đúng 1 van mở** ở chế độ `auto`).
+   * Nếu tất cả các van đều đóng mà có lệnh bật bơm $\rightarrow$ Firmware từ chối kích hoạt bơm và gửi cảnh báo `ERROR_NO_FLOW`.
 2. **Quy chuẩn điều khiển Thủ công (Manual) vs Tự động (Auto):**
-   * **Chế độ Thủ công (Manual Mode):** Khi Web gửi lệnh `start` mở van, van sẽ mở ra nhưng **Bơm KHÔNG tự bật**. Người dùng phải gửi riêng lệnh `pump_on` (hoặc phím `p`) để kích hoạt bơm sau khi van đã sẵn sàng.
-   * **Chế độ Tự động (Auto Mode):** Khi đến giờ lịch hẹn hoặc độ ẩm đất thấp, STM32 **tự động mở van VÀ kích hoạt bật Bơm đồng thời**; khi chu trình hoàn tất hoặc tất cả van đóng, **Bơm tự động ngắt ngay lập tức** (Interlock).
-3. **Mô hình tính toán Lưu lượng nước (Flow Rate & Daily Volume):**
-   * **Hiện trạng phần cứng:** STM32 hiện tại chưa gắn cảm biến đo lưu lượng phần cứng có chân ngắt đếm xung (Pulse counter).
-   * **Ước lượng Thủy lực phần mềm (Software Integration):**
-     - Khi Bơm BẬT và Van MỞ: Firmware tự động gán lưu lượng định danh béc nhỏ giọt là **`1.8 L/phút`** và tích phân thể tích theo thời gian thực:
-       $$\text{daily\_l} += \frac{1.8}{60} \times \Delta t \text{ (giây)}$$
-     - Khi Bơm TẮT hoặc Van ĐÓNG: Lưu lượng trả về **`0.0 L/min`**.
-   * **Khả năng mở rộng:** Cấu trúc `/config` đã dự trù sẵn mảng `flowCalPulsesPerL` (450 xung/Lít) và `noFlowDelaySec` (5 giây trễ phát hiện mất dòng chảy báo lỗi `ERROR_NO_FLOW`), sẵn sàng đấu nối cảm biến Hall đo lưu lượng thực tế (YF-S201) khi cần.
-4. **Trình tự đóng ngắt thủy lực (Hydraulic Sequencing):**
-   * **Khi bật:** Mở các van được yêu cầu trước $\rightarrow$ Trễ ổn định $\rightarrow$ Kích hoạt bật bơm.
-   * **Khi tắt:** Tắt bơm trước $\rightarrow$ Đợi áp suất đường ống xả $\rightarrow$ Đóng các van.
-5. **Cơ chế dừng khẩn cấp (Emergency Stop):**
-   * Hàm `irrigation_emergency_stop()` ngay lập tức ngắt toàn bộ relay bơm và van về mức LOW khi phát hiện cạn bồn hoặc nhận lệnh khẩn cấp từ Web (`{"action": "estop"}`).
+   * **Chế độ Thủ công (Manual Mode):** Khi Web gửi lệnh `start` mở van, van sẽ mở ra nhưng **Bơm KHÔNG tự bật**. Người dùng phải gửi riêng lệnh `pump_on` để kích hoạt bơm.
+   * **Chế độ Tự động (Auto Mode):** Các lệnh điều khiển van/bơm thủ công (`start`, `stop`, `pump_on`, `pump_off`) bị từ chối với sự kiện `command_rejected` để tránh chen ngang bộ điều phối luân phiên.
+3. **Mô hình tính toán Lưu lượng nước từ 12 vòi hiệu chuẩn (`potDripRateLph`):**
+   * Firmware không còn dùng hằng số `1.8 L/phút` mà lưu **12 hệ số lưu lượng riêng** (`A-1`…`C-4`, đơn vị L/h, miền `0.1..20.0 L/h`) nhận từ `/config` và áp dụng thống nhất cho cả AUTO và MANUAL.
+   * Khi Bơm BẬT và Van hàng $r$ MỞ, tích lũy độ chính xác cao (`double`) cho từng vòi $j \in \{0..3\}$:
+     $$\Delta V_{r,j} = \text{potDripRateLph}[r][j] \times \frac{\Delta t_{\text{ms}}}{3{,}600{,}000}, \quad \text{flow\_lpm}[r] = \frac{\sum_{j=0}^3 \text{potDripRateLph}[r][j]}{60}$$
+   * Tách riêng bộ đếm đợt (`cycle_l`, `active_ms`) khỏi bộ đếm ngày (`daily_l`). Lệnh `reset_water` hoặc thời điểm qua `00:00:00` (UTC+7) chỉ tác động lên `daily_l` (có phân bổ phần nước vắt qua nửa đêm sang hai ngày), không làm mất tiến độ đợt đang chạy.
+   * Khi Bơm TẮT hoặc Van ĐÓNG (kể cả lúc chờ lượt): `flow_lpm = 0.0`, không tăng lít hoặc thời gian tưới.
+4. **Trình tự đóng ngắt thủy lực không chặn (Non-blocking Hydraulic Sequencing):**
+   * Khi chuyển hàng hoặc bắt đầu/dừng trong AUTO: `Chốt tích lũy → Tắt bơm (chờ 250ms) → Đóng van cũ (chờ 150ms) → Mở van mới (chờ 250ms) → Bật bơm`.
+5. **Lưu cấu hình bền vững Flash Sector 5 (`0x08020000`, 128 KB) & Bảo vệ Watchdog (IWDG):**
+   * Cấu hình (`autoSliceSeconds`, 12 lưu lượng `potDripRateLph`, lịch tưới, ngưỡng ẩm, VPD, `configVersion`) được lưu dạng nhật ký 512 bản ghi (256 byte/slot) kèm **CRC32** và `commit_magic` ghi sau cùng; tự khôi phục bản hợp lệ gần nhất nếu mất điện giữa lúc ghi.
+   * **Independent Watchdog (IWDG):** `Prescaler = IWDG_PRESCALER_256`, `Reload = 4095` (timeout **~32.7 giây**), tự động làm mới trong `while(1)`, `blink()` và vòng chờ AT/MQTT (`ec600n_watchdog_kick()`), giúp MCU tự reset phục hồi nếu bị treo phần mềm.
+6. **Cơ chế dừng khẩn cấp (Emergency Stop):**
+   * Hàm `irrigation_emergency_stop()` ngay lập tức ngắt bơm trước, đóng toàn bộ van, hủy mọi nhu cầu AUTO đang chờ và chuyển về chế độ `manual`.
 
 ---
 
@@ -173,14 +176,14 @@ Firmware tuân thủ 100% tài liệu quy chuẩn tích hợp MQTT tại `docs/R
 | `iot/devices/stm32_hvnn_test_01/command`| Subscribe | 1 | false | Nhận lệnh điều khiển tức thời từ Web/App (bật/tắt bơm, mở van, đổi chế độ auto/manual, và đồng bộ giờ `sync_rtc`). |
 | `iot/devices/stm32_hvnn_test_01/config` | Subscribe | 1 | true | Nhận thông số cấu hình tưới (ngưỡng ẩm đất, lịch tưới, thể tích tưới mục tiêu Lít, bù VPD). |
 
-### 6.2 Cơ chế Chống Treo Modem 4G & Tránh Nghẽn Mạng
-1. **Hàng đợi sự kiện bất đồng bộ (Circular FIFO Event Queue):**
-   * Các sự kiện phản hồi khi nhận lệnh không publish trực tiếp trong ngắt nhận tin (tránh lỗi Re-entrancy gây treo modem).
-   * Sự kiện được đẩy vào hàng đợi `s_event_queue` dung lượng `MAX_PENDING_EVENTS = 4`. Vòng lặp `main()` sẽ tuần tự lấy từng gói ra gửi lên MQTT an toàn. Nếu hàng đợi đầy, sự kiện cũ nhất sẽ tự động nhường chỗ cho sự kiện mới nhất.
+### 6.2 Cơ chế Chống Treo Modem 4G, Chống Xung Đột Tín Hiệu & Tránh Nghẽn Mạng
+1. **Tách hàng đợi Downlink & Uplink bất đồng bộ (`s_rx_cmd_queue`, `s_rx_cfg_buf`, `s_event_queue`):**
+   * Payload từ `+QMTRECV` (topic `/command` và `/config`) được đẩy vào hàng đợi tĩnh trong `.bss` (`MAX_RX_CMD_JSON_LEN = 256`, `MAX_RX_CFG_JSON_LEN = 1536`) và xử lý tuần tự trong vòng lặp chính, không chạy lồng trong ngữ cảnh parser AT.
+   * Các sự kiện phản hồi được đẩy vào `s_event_queue` (`MAX_PENDING_EVENTS = 6`). Khoảng lặng sau nhận tin (`MQTT_POST_RX_QUIET_MS = 200ms`) và giãn cách giữa các lệnh publish (`MQTT_MIN_PUB_GAP_MS = 300ms`) giúp tránh xung đột AT+QMTPUBEX với URC `+QMTRECV`.
 2. **Bộ làm nguội chống bắn tin liên tiếp (`MIN_TELEMETRY_INTERVAL_MS = 1500ms`):**
-   * Khi người dùng click nút điều khiển liên tục trên Web, cờ yêu cầu gửi trạng thái được kích hoạt. Bộ đếm Cooldown 1.5s sẽ gom tất cả các thao tác bấm nhanh lại thành 1 gói tin Telemetry duy nhất gửi lên server, giảm tải băng thông 4G.
-3. **Chu kỳ Telemetry định kỳ (`TELEMETRY_INTERVAL_MS = 30000ms`):**
-   * Định kỳ 30 giây gửi 1 gói dữ liệu cảm biến tổng hợp lên broker.
+   * Khi có nhiều thay đổi trạng thái liên tiếp, cờ yêu cầu telemetry được gộp lại với chu kỳ tối thiểu `1.5s`, giảm tải băng thông 4G và tránh tràn bộ đệm modem.
+3. **Chu kỳ Telemetry định kỳ (`TELEMETRY_INTERVAL_MS = 5000ms`):**
+   * Định kỳ 5 giây gửi 1 gói telemetry tổng hợp (dùng buffer tĩnh `s_telemetry_buf[1024]`, xuất độ chính xác 4 chữ số thập phân cho `daily_l`, `cycle_l`, `flow_lpm` cùng trạng thái `slice_sec`, `slice_rem_s`, `active_row`, `cfg_ver`, `cfg_saved`, `calib_ok`, `drip_lph`).
 4. **Xử lý Khởi động lại nóng (Hot-Reboot Idempotence):**
    * Khi STM32 bị reset nhưng module EC600N vẫn đang có nguồn, driver tự động phát hiện PDP context đang hoạt động để bỏ qua bước cấu hình lại APN, đồng thời gửi lệnh `AT+QMTCLOSE=1` dọn sạch socket cũ trước khi mở socket mới, giúp hệ thống kết nối lại trong vòng chưa đầy 3 giây.
 5. **Tự động Reconnect & Điều khiển Reset EC600N qua ESP32 (`esp32_link.c`, `ec600n.c`):**
@@ -223,28 +226,25 @@ cmake --build firmware_stm32/build/Debug
 
 ---
 
-## 8. Cơ chế Tưới Tự Động (Auto Mode Engine)
+## 8. Cơ chế Tưới Tự Động Luân Phiên (Round-Robin Auto Mode Engine)
 
-Khi thiết bị nhận lệnh `{"action": "set_mode", "mode": "auto"}` hoặc khởi động ở chế độ Auto, chu trình tính toán vật lý `irrigation_step_physics()` sẽ đánh giá các điều kiện độc lập cho 3 hàng cây định kỳ mỗi 100ms:
+Khi thiết bị nhận lệnh `{"action": "set_mode", "mode": "auto"}`, bộ điều phối `irrigation_step_physics()` cập nhật nhu cầu và cấp quyền tưới **tối đa 1 van hàng tại một thời điểm** theo vòng tròn **A → B → C → A…**, với thời gian tối đa mỗi lượt là `autoSliceSeconds` (mặc định **300 giây**, chỉnh được `60..3600s` qua `/config`):
 
-1. **Hàng A (Row 1 — Đối chứng theo Lịch RTC):**
-   * Sử dụng giờ thực từ RTC phần cứng (`sTime.Hours` và `sTime.Minutes`) so sánh với `scheduleHour[0..1]` và `scheduleMinute[0..1]`.
-   * Cơ chế chốt (Latch): Đảm bảo chỉ kích hoạt tưới đúng 1 lần duy nhất cho mỗi khung giờ đặt trước.
-   * Dừng tưới theo 2 chế độ (`row1Mode`):
-     - `"duration"`: Tự động đóng van khi chạy đủ `row1DurationSec` giây.
-     - `"volume"`: Tự động đóng van khi tích lũy đủ thể tích `targetL[0]` lít.
-     - Bảo vệ quá thời gian `maxSeconds[0]`.
-2. **Hàng B (Row 2 — Cảm biến Độ ẩm Đất B1 + B2):**
-   * Kích hoạt mở van khi độ ẩm trung bình $\text{Avg}_B = \frac{S_1 + S_2}{2} < \text{low}[0]$.
-   * Dừng tưới khi $\text{Avg}_B \ge \text{high}[0]$, hoặc đạt `targetL[1]` lít, hoặc vượt quá `maxSeconds[1]`.
-   * Sau khi tưới xong, chuyển sang trạng thái ngâm nước (`ROW_MODE_SOAKING`) đếm lùi `soakSeconds[0]` giây trước khi trở lại sẵn sàng (`ROW_MODE_IDLE`).
-3. **Hàng C (Row 3 — Cảm biến Độ ẩm Đất C1 + C2 + Bù Khí Hậu VPD):**
-   * Đọc liên tục nhiệt độ & độ ẩm không khí từ AHT30, tính toán $VPD$.
-   * Nếu $VPD \ge \text{vpdHot}$ (trời khô nóng), tự động cộng thêm $\text{vpdThresholdBoost}$ vào ngưỡng bật và tăng thể tích mục tiêu lên $(1 + \text{vpdVolumeBoost}) \times \text{targetL}[2]$.
-   * Tự động hoàn tất và phục hồi qua bộ đếm ngâm nước `soakSeconds[1]`.
-4. **Khóa liên động Bơm & Xuất Bản Tin Sự Kiện (`/events`):**
-   * Khi có bất kỳ van nào mở trong chế độ Auto $\rightarrow$ Bơm tự động bật đồng thời gửi sự kiện `auto_start`.
-   * Khi tất cả các van đã hoàn thành chu kỳ tưới $\rightarrow$ Bơm tự động ngắt an toàn và gửi sự kiện `pump_off` lên topic `/events`.
+1. **Hàng A (Row 1 — Tưới theo Lịch RTC 1..24 mốc):**
+   * Hỗ trợ 1–24 mốc lịch (`scheduleSlots` hoặc `scheduleHour`/`scheduleMinute`). Khi đúng phút lịch, tạo nhu cầu (`pending = true`) và đánh dấu mốc đã xử lý ngay (không nhân đôi nếu đang chờ hoặc đang chạy).
+   * Nếu Hàng B/C đang tưới, Hàng A tự động xếp hàng chờ lượt.
+   * Dừng đợt theo `row1Mode`: `"duration"` (`active_ms >= row1DurationSec * 1000`) hoặc `"volume"` (`cycle_l >= targetL[0]`), kèm giới hạn an toàn `maxSeconds[0]`.
+2. **Hàng B (Row 2 — Cảm biến Độ ẩm Đất B-1 + B-3):**
+   * Tạo nhu cầu khi độ ẩm trung bình hợp lệ `< low[0]` (xác nhận `2.0s`); giữ nguyên nhu cầu qua các lượt ngay cả khi độ ẩm lên vùng giữa `low[0]` và `high[0]`. Nếu đang chờ lượt mà độ ẩm đã đạt `>= high[0]`, tự kết thúc nhu cầu không cần mở van.
+   * Dừng đợt khi `avg_b >= high[0]` (xác nhận `1.5s`), `cycle_l >= targetL[1]`, hoặc vượt `maxSeconds[1]` (`max_time`).
+   * Sau khi kết thúc đợt hoàn chỉnh mới chuyển sang `ROW_MODE_SOAKING` đếm lùi `soakSeconds[0]` giây (hết lượt nhường hàng khác không kích hoạt ngấm).
+3. **Hàng C (Row 3 — Cảm biến Độ ẩm Đất C-1 + C-3 + Bù Khí Hậu VPD):**
+   * Đọc nhiệt độ & độ ẩm không khí từ AHT30, tính $VPD$. Nếu $VPD \ge \text{vpdHot}$, cộng thêm $\text{vpdThresholdBoost}$ vào ngưỡng bật/ngắt và nhân mục tiêu thể tích lên $(1 + \text{vpdVolumeBoost}) \times \text{targetL}[2]$.
+   * Áp dụng quy tắc giữ nhu cầu qua các lượt, chờ ngấm `soakSeconds[1]` và giới hạn an toàn `maxSeconds[2]` tương tự Hàng B.
+4. **Quy tắc Luân phiên & Kết thúc Sớm:**
+   * Hết lượt (`slice_active_ms >= autoSliceSeconds * 1000`): nếu còn hàng khác có nhu cầu hợp lệ thì phát sự kiện `slice_yield`, giữ nguyên tiến độ `cycle_l`/`active_ms` và chuyển lượt; nếu chỉ còn 1 hàng duy nhất có nhu cầu thì tiếp tục tưới qua ranh giới lượt không đóng/mở van vô ích.
+   * Đủ mục tiêu trước khi hết lượt: dừng sớm ngay và chuyển sang hàng đang chờ kế tiếp qua trình tự chuyển van không chặn.
+   * Bỏ qua cảm biến đất lỗi/đứt dây (`< 0.5%` đồng thời hoặc ngoài miền hợp lệ) — không diễn giải thành đất khô để tưới.
 
 ---
 
