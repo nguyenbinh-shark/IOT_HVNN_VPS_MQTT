@@ -374,14 +374,50 @@ static void resetAndRun() {
 
 // ---------------------------------------------------------------------------
 
+static bool validateStm32F401VectorTable(const char* path, uint32_t size, char* err, size_t errLen) {
+  if (size < 8) {
+    SETERR("Firmware too small (%lu B < 8 B)", (unsigned long)size);
+    return false;
+  }
+  File f = LittleFS.open(path, "r");
+  if (!f) {
+    SETERR("Firmware file %s not found", path);
+    return false;
+  }
+  uint32_t vec[2] = { 0, 0 };
+  size_t rd = f.read((uint8_t*)vec, sizeof(vec));
+  f.close();
+  if (rd != sizeof(vec)) {
+    SETERR("Failed reading vector table from %s", path);
+    return false;
+  }
+  uint32_t initialSp = vec[0];
+  uint32_t resetVec  = vec[1];
+  /* STM32F401CCU6/RCT6 SRAM: 0x20000000..0x20010000 (64 KB) */
+  bool spOk = (initialSp > 0x20000000UL && initialSp <= 0x20010000UL && (initialSp & 0x3UL) == 0UL);
+  /* Reset handler must be Thumb (bit 0 == 1) inside STM32 Flash */
+  bool rvOk = ((resetVec & 1UL) == 1UL) &&
+              (resetVec >= STM32_FLASH_BASE) &&
+              (resetVec < (STM32_FLASH_BASE + STM32_FLASH_SIZE));
+  if (!spOk || !rvOk) {
+    SETERR("Invalid F401 image vector (SP=0x%08lX Reset=0x%08lX)",
+           (unsigned long)initialSp, (unsigned long)resetVec);
+    return false;
+  }
+  return true;
+}
+
 bool stm32FlashFile(const char* path, Stm32ProgressFn progress, char* err, size_t errLen) {
   File f = LittleFS.open(path, "r");
   if (!f) { SETERR("Firmware file %s not found", path); return false; }
   uint32_t size = f.size();
   f.close();
-  if (size == 0) { SETERR("Firmware file is empty"); return false; }
+  if (size < 8) { SETERR("Firmware file too small (%lu B)", (unsigned long)size); return false; }
   if (size > STM32_FLASH_SIZE) {
     SETERR("Firmware %lu B exceeds flash %lu B", (unsigned long)size, (unsigned long)STM32_FLASH_SIZE);
+    return false;
+  }
+  if (!validateStm32F401VectorTable(path, size, err, errLen)) {
     return false;
   }
 
@@ -409,7 +445,9 @@ bool stm32FlashFile(const char* path, Stm32ProgressFn progress, char* err, size_
 
   Serial.printf("[FLASH] %lu bytes written + verified in %lu ms, resetting target\n",
                 (unsigned long)size, (unsigned long)(millis() - t0));
+  if (progress) progress("restart", 0, 1);
   resetAndRun();
+  if (progress) progress("restart", 1, 1);
   return true;
 }
 

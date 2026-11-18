@@ -281,7 +281,16 @@ static uint32_t clampU32(long v, uint32_t lo, uint32_t hi, uint32_t cur) {
   return (uint32_t)v;
 }
 
+static bool rejectIfBusy() {
+  if (s_hooks.isBusy && s_hooks.isBusy()) {
+    s_server.send(409, "text/plain", "Busy: flash/reset job in progress");
+    return true;
+  }
+  return false;
+}
+
 static void handleSave() {
+  if (rejectIfBusy()) return;
   char prevApSsid[sizeof(s_cfg->apSsid)];
   char prevApPass[sizeof(s_cfg->apPass)];
   strlcpy(prevApSsid, s_cfg->apSsid, sizeof(prevApSsid));
@@ -345,12 +354,14 @@ static void handleCheck() {
 }
 
 static void handleResetEc600n() {
+  if (rejectIfBusy()) return;
   if (s_hooks.onResetEc600n) s_hooks.onResetEc600n();
   s_notice = "Da keo PING_STM32 (GPIO26) HIGH 1 lan de STM32 reset EC600N.";
   redirectHome();
 }
 
 static void handleReboot() {
+  if (rejectIfBusy()) return;
   s_server.send(200, "text/html",
                 "<!doctype html><html><meta charset='utf-8'><body>"
                 "<p>Dang khoi dong lai ESP32...</p></body></html>");
@@ -358,6 +369,7 @@ static void handleReboot() {
 }
 
 static void handleResetCfg() {
+  if (rejectIfBusy()) return;
   configResetDefaults(s_cfg);
   s_notice = "Da khoi phuc mac dinh vao EEPROM va ket noi lai.";
   if (s_hooks.onApply) s_hooks.onApply(true);

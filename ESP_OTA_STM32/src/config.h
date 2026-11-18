@@ -64,7 +64,7 @@
 
 #define SWD_PIN_SWDIO             18      // -> STM32 PA13
 #define SWD_PIN_SWCLK             19      // -> STM32 PA14
-#define STM32_NRST_PIN            21      // -> STM32 NRST (-1 = not wired)
+#define STM32_NRST_PIN            -1      // Reset via SWD AIRCR.SYSRESETREQ (no NRST wire)
 
 // ---- STM32 <-> ESP32 Control Signals (no blink ping) -----------------------
 #define PING_STM32                26      // ESP32 -> STM32 PA5: 1x HIGH pulse = reset EC600N
