@@ -1,3 +1,19 @@
 {
-    "cmake.sourceDirectory": "${workspaceFolder}/firmware_stm32"
+    "cmake.sourceDirectory": "${workspaceFolder}/firmware_stm32",
+    "files.watcherExclude": {
+        "**/.venv/**": true,
+        "**/__pycache__/**": true,
+        "**/node_modules/**": true,
+        "**/artifacts/**": true,
+        "**/firmware_stm32/build/**": true,
+        "**/firmware_stm32_068e973b/**": true
+    },
+    "search.exclude": {
+        "**/.venv/**": true,
+        "**/__pycache__/**": true,
+        "**/node_modules/**": true,
+        "**/artifacts/**": true,
+        "**/firmware_stm32/build/**": true,
+        "**/firmware_stm32_068e973b/**": true
+    }
 }

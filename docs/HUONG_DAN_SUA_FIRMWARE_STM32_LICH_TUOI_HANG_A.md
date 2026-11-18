@@ -2,6 +2,8 @@
 
 Ngày lập: 17/11/2026. Tài liệu bàn giao cho người phụ trách firmware; không phải bản firmware để nạp.
 
+**Bổ sung theo yêu cầu đã chốt:** STM32 nhận lưu lượng hiệu chuẩn của 12 vòi qua `potDripRateLph`, lưu trên thiết bị và tính lượng nước theo thời gian bơm/van hoạt động. Đọc cùng [hướng dẫn lưu lượng 12 vòi](HUONG_DAN_FIRMWARE_LUU_LUONG_12_VOI.md); không dùng hằng số 1,8 L/phút để tính số lít. Phương pháp được chọn là ước tính theo hiệu chuẩn, không yêu cầu bổ sung cảm biến lưu lượng để tính thể tích.
+
 ## 1. Yêu cầu cần thực hiện
 
 Web hiện cho chọn **1–24 lần tưới/ngày**, mỗi lần có giờ riêng. Firmware cần nhận đủ danh sách, chạy lặp hằng ngày theo đồng hồ thời gian thực (RTC) của thiết bị và dùng chung tiêu chí dừng cho các lần tưới Hàng A.
@@ -12,13 +14,14 @@ Web và backend đã được triển khai trong công việc trước. Việc w
 
 ## 2. Chọn đúng project trước khi sửa
 
+**Đính chính theo chủ hệ thống: bản F407 là firmware sai, không dùng làm căn cứ cho công việc này.** Hướng dẫn dưới đây dựa trên nguồn `firmware_stm32/` đang khai báo STM32F401CCU6 + EC600N, không dựa trên bản F407.
+
 | Tài nguyên đang có | Cách sử dụng |
 |---|---|
 | `firmware_stm32/` | Nguồn tham khảo khai báo STM32F401CCU6 + EC600N. Phần danh sách 1–24 lịch đã được bổ sung trong công việc trước; dùng để đối chiếu thuật toán. |
-| `firm stm32f407/MM_control.bin` và `MM_control.elf` | Hiện thư mục này chỉ có hai artifact, chưa có project nguồn để sửa và build lại. Không suy ra thuật toán hay pinout của bản F407 từ nguồn F401. |
 | Project firmware thực tế của người phụ trách | Đây phải là nơi áp dụng thay đổi và build cho đúng bo, modem, RTC, chân van/bơm đang sử dụng. |
 
-Người sửa cần ghi lại: mã MCU/bo, tên project, phiên bản hoặc commit nguồn, modem, loại RTC, Device ID và cách nạp đang dùng. Nếu thiết bị là F407, lấy đúng project tạo ra bản F407; không dùng trực tiếp binary F401 để nạp.
+Người sửa cần ghi lại: mã MCU/bo, tên project, phiên bản hoặc commit nguồn, modem, loại RTC, Device ID và cách nạp đang dùng; đối chiếu nguồn `firmware_stm32/` với bo thực tế trước khi build/nạp. Khai báo MCU trong nguồn chưa phải xác nhận chip đang lắp trên trạm.
 
 ## 3. Giao thức cấu hình từ web xuống thiết bị
 
@@ -60,7 +63,7 @@ Cấu hình cũ `[6,17]` / `[0,0]` vẫn phải hoạt động. Khi nhận một
 
 ## 4. Những nơi cần sửa trong project firmware
 
-Các đường dẫn sau thuộc nguồn **F401 tham khảo**, không khẳng định project F407 có cùng tên file.
+Các đường dẫn sau thuộc nguồn `firmware_stm32/` **khai báo F401**, là cơ sở mã nguồn của hướng dẫn này.
 
 | Vị trí tham khảo | Nội dung cần kiểm tra/chuyển sang project thực tế |
 |---|---|
@@ -149,7 +152,7 @@ Dấu chống lặp trong RAM của nguồn tham khảo không phải cơ chế 
 
 ### 4.5. Dừng tưới và lưu cấu hình
 
-Giữ cách dừng hiện có của A: theo thời lượng hoặc thể tích **tính từ đầu mỗi đợt**, kèm giới hạn thời gian tối đa. Giữ các bảo vệ bồn cạn, E-STOP, khóa lỗi và liên động bơm/van của project. Thay lịch không được làm mất bộ đếm đang theo dõi đợt tưới hoặc tạo đợt tưới chồng.
+Giữ lựa chọn dừng của A: theo thời lượng hoặc thể tích **ước tính từ đầu mỗi đợt**, kèm giới hạn thời gian tối đa. Thể tích phải tính từ lưu lượng 4 vòi đã hiệu chuẩn và thời gian hoạt động, theo tài liệu bổ sung. Dùng bộ đếm đợt riêng để reset nước/đổi ngày không làm sai điều kiện dừng. Giữ các bảo vệ bồn cạn, E-STOP, khóa lỗi và liên động bơm/van của project. Thay lịch không được làm mất bộ đếm đang theo dõi đợt tưới hoặc tạo đợt tưới chồng.
 
 Nếu project lưu cấu hình vào Flash/EEPROM, cần lưu cả số lịch và hai mảng. Kiểm tra lại phiên bản cấu trúc lưu trữ vì kích thước đã đổi; chuyển cấu hình cũ hai lịch sang hai lịch tương ứng. Tránh ghi Flash lại chỉ vì nhận lại cùng gói retain. Nguồn tham khảo được rà soát chưa cung cấp bằng chứng phần lịch mới được lưu bền vững; người sửa phải xác nhận bằng thử tắt/mở nguồn khi ngắt mạng.
 
@@ -186,7 +189,7 @@ Từ thư mục gốc repo, kiểm thử controller C trên máy với GPIO/mode
 rtk python -X utf8 firmware_stm32/tests/run_host_tests.py
 ```
 
-Cần GCC cho máy tính và Python. Kiểm thử này đã có các ca danh sách 1–24, dữ liệu sai, giảm số lịch, lặp ngày mới và điều kiện AUTO/bồn nước. Nó **không chạy trên bo, không đi qua callback MQTT thật, không kiểm tra lưu Flash và không thay thế build/link project F407**.
+Cần GCC cho máy tính và Python. Kiểm thử này đã có các ca danh sách 1–24, dữ liệu sai, giảm số lịch, lặp ngày mới và điều kiện AUTO/bồn nước. Nó **không chạy trên bo, không đi qua callback MQTT thật, không kiểm tra lưu Flash và không thay thế build/link firmware cho đúng bo thực tế**.
 
 Các kiểm thử phía web/API, khi cần đối chiếu:
 

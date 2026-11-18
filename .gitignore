@@ -9,6 +9,7 @@ backend/__pycache__/
 *.log
 *.exe
 backend/static/
+backend/firmware_uploads/
 
 # Environment & Secrets (NEVER commit real tokens/passwords)
 .env

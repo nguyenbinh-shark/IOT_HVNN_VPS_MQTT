@@ -21,6 +21,7 @@ from sqlalchemy import inspect
 
 from api import router
 from drive_backup import router as drive_backup_router
+from firmware_ota import router as firmware_ota_router
 from auth import get_password_hash
 from bridge import broadcast_worker
 from db import Device, SessionLocal, User, create_tables, engine
@@ -125,6 +126,7 @@ app.add_middleware(
 
 app.include_router(router)
 app.include_router(drive_backup_router)
+app.include_router(firmware_ota_router)
 templates = Jinja2Templates(directory="templates")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"

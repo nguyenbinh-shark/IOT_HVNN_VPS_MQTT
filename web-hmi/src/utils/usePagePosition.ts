@@ -7,7 +7,7 @@ const SCROLL_PREFIX = "TOMATO_TAB_SCROLL_";
 export function readRememberedTab(): TabId {
   try {
     const saved = sessionStorage.getItem(TAB_KEY);
-    if (saved === "overview" || saved === "logs" || saved === "config" || saved === "guide") return saved;
+    if (saved === "overview" || saved === "logs" || saved === "config" || saved === "guide" || saved === "firmware") return saved;
   } catch {
     // The page remains usable when browser storage is blocked.
   }

@@ -107,7 +107,7 @@ export const guideScreenshots: Record<string, GuideScreenshot[]> = {
   }],
   settings: [{
     id: "settings", src: settings, width: 1200, height: 435,
-    title: ["Thông số điều khiển & Hiệu chuẩn trong tab Cài đặt", "Control parameters & Calibration in Settings"],
+    title: ["Ảnh bố cục Cài đặt trước đây — bản hiện tại đặt lịch tưới ở trên, cấu hình kỹ thuật thu gọn bên dưới", "Previous Settings layout — the current version places schedules first and collapses technical settings below"],
     callouts: [
       { x: 3, y: 31, title: ["Lịch & tiêu chí dừng của A", "A schedule & stop criterion"], description: ["Chọn số lần tưới/ngày (1–24) rồi đặt giờ riêng từng lần. Chọn Tiêu chí đóng van theo lịch, rồi đặt thể tích V hoặc thời gian N và giới hạn mở van tối đa.", "Choose daily cycle count (1–24), then set each time. Choose the schedule stop criterion, then set volume V or duration N and maximum valve-open time."] },
       { x: 35, y: 31, title: ["Low / High & nghỉ ngấm của B", "B Low / High & soak"], description: ["Nhập Ngưỡng bật Low, Ngưỡng ngắt High, thể tích tối đa mỗi đợt, khoảng nghỉ giữa hai lần tưới và giới hạn giây.", "Enter Low start, High stop, per-cycle volume limit, soak interval and time limit."] },
@@ -127,7 +127,7 @@ export const guideScreenshots: Record<string, GuideScreenshot[]> = {
     },
     {
       id: "drip-grid", src: dripGrid, width: 1183, height: 193,
-      title: ["Bảng định mức 12 đầu nhỏ giọt trong Cài đặt", "The 12-dripper rate grid in Settings"],
+      title: ["Bảng 12 vòi — mở Cài đặt → Cấu hình kỹ thuật → Calib lưu lượng từng vòi", "12-dripper grid — open Settings → Technical settings → Per-dripper flow calibration"],
       callouts: [
         { x: 3, y: 45, title: ["Đúng hàng, đúng mã chậu", "Correct row and pot code"], description: ["Các ô A-1…C-4 chia thành ba nhóm. Tổng ở góc mỗi nhóm là tổng L/h của bốn chậu.", "Fields A-1…C-4 are grouped by row. The total in each group is the combined L/h of its four pots."] },
         { x: 52, y: 75, title: ["Chỉnh theo phép đo thực tế", "Use measured values"], description: ["Ví dụ 100 mL trong 180 giây tương đương 2 L/h. Sau khi chỉnh bảng, bấm Lưu & Gửi thông số ở đầu khối cài đặt.", "For example, 100 mL in 180 seconds equals 2 L/h. After editing the grid, select Save & Send at the top of the settings panel."] },

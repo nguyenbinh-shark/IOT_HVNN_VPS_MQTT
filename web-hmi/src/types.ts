@@ -1,6 +1,6 @@
 export type AppMode = "demo" | "live";
 export type ControlMode = "auto" | "manual";
-export type TabId = "overview" | "logs" | "config" | "guide";
+export type TabId = "overview" | "logs" | "config" | "guide" | "firmware";
 export type DeviceStatus = "online" | "offline" | "waiting";
 export type Row1StopMode = "volume" | "duration";
 export type RowMode = "idle" | "manual" | "auto" | "soaking" | "fault_locked";
@@ -135,7 +135,7 @@ export const DEFAULT_CONFIG: SystemConfig = {
   low: [35, 38],
   high: [55, 58],
   soakSeconds: [1800, 1800],
-  vpdHot: 1.5,
+  vpdHot: 1.2,
   vpdThresholdBoost: 8,
   vpdVolumeBoost: 0.35,
   soilDry: [3100, 3100, 3100, 3100],

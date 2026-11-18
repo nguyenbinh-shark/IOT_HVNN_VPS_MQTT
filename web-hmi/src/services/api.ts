@@ -93,6 +93,14 @@ export function normalizeTelemetry(raw: Record<string, unknown>, fallbackDeviceI
   };
 }
 
+export type FirmwareImage = { id: string; filename: string; size: number; sha256: string };
+export type FirmwareStatus = {
+  device_id: string; configured: boolean; mqtt_connected: boolean;
+  last_seen: number | null; stm32_link: string; detail: string; probe_ready: boolean;
+  operation: { state: string; detail: string; filename?: string } | null;
+  logs: { time: number; message: string }[];
+};
+
 export class BackendApi {
   constructor(
     private baseUrl: string,
@@ -101,6 +109,24 @@ export class BackendApi {
 
   private cleanBase(): string {
     return this.baseUrl.trim().replace(/\/+$/, "");
+  }
+
+  getFirmwareStatus(): Promise<FirmwareStatus> {
+    return this.request("firmware/status", { cache: "no-store" });
+  }
+
+  uploadFirmware(file: File): Promise<FirmwareImage> {
+    const body = new FormData();
+    body.append("file", file);
+    return this.request("firmware/upload", { method: "POST", body });
+  }
+
+  checkFirmwareTarget(deviceId: string): Promise<unknown> {
+    return this.request("firmware/check", { method: "POST", body: JSON.stringify({ device_id: deviceId }) });
+  }
+
+  flashFirmware(deviceId: string, imageId: string): Promise<unknown> {
+    return this.request("firmware/flash", { method: "POST", body: JSON.stringify({ device_id: deviceId, image_id: imageId, confirm_target_and_stopped: true }) });
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {

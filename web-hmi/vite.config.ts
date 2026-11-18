@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => ({
       "/devices": "http://127.0.0.1:10000",
       "/commands": "http://127.0.0.1:10000",
       "/config": "http://127.0.0.1:10000",
+      "/firmware": "http://127.0.0.1:10000",
       "/alerts": "http://127.0.0.1:10000",
     },
   },

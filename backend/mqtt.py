@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from sqlalchemy import desc
 
 from bridge import data_queue
+from firmware_ota import ota_state, STATUS_TOPIC as OTA_STATUS_TOPIC
 from db import Alert, Command, Device, EventLog, History, SensorData, SessionLocal, TelemetryLog, User
 
 load_dotenv()
@@ -142,6 +143,7 @@ class MQTTHandler:
                 TOPIC_TOMATO_DATA,
                 TOPIC_TOMATO_EVENTS,
                 TOPIC_TOMATO_STATUS,
+                OTA_STATUS_TOPIC,
             ):
                 client.subscribe(topic, qos=1)
                 logger.info("Đã subscribe topic: %s", topic)
@@ -170,6 +172,9 @@ class MQTTHandler:
         topic = msg.topic
         try:
             payload_str = msg.payload.decode("utf-8").strip()
+            if topic == OTA_STATUS_TOPIC:
+                ota_state.receive(payload_str, retained=getattr(msg, "retain", False))
+                return
             device_id = self._extract_device_id(topic)
             if not device_id:
                 return

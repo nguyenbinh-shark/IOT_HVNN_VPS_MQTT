@@ -1,5 +1,7 @@
 # Thử nạp STM32F407VET6 bằng trình duyệt và cáp USB
 
+**Tài liệu lịch sử, không áp dụng cho đợt sửa hiện tại:** ngày 17/11/2026, chủ hệ thống xác nhận bản F407 là firmware sai. Các thông tin BIN/ELF và bước thử dưới đây được giữ để tra cứu, không dùng làm chỉ dẫn nạp cho hệ thống hiện tại. Hướng dẫn bàn giao đang dựa trên nguồn `firmware_stm32/` khai báo F401.
+
 Trang cục bộ: `/flash.html`, nằm trong `web-hmi/public`. Không cần đăng nhập HMI hay kết nối VPS/MQTT. Firmware được chọn từ máy tính và không được gửi lên máy chủ.
 
 ## Firmware người dùng cung cấp

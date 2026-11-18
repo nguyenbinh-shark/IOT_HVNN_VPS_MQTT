@@ -200,6 +200,11 @@ MQTT payload là **object cấu hình trực tiếp**, không bọc thêm `{"con
   "soilWet": [1250, 1250, 1250, 1250],
   "floatLowLevel": true,
   "flowCalPulsesPerL": [450, 450, 450],
+  "potDripRateLph": {
+    "A-1": 2.0, "A-2": 2.0, "A-3": 2.0, "A-4": 2.0,
+    "B-1": 2.0, "B-2": 2.0, "B-3": 2.0, "B-4": 2.0,
+    "C-1": 2.0, "C-2": 2.0, "C-3": 2.0, "C-4": 2.0
+  },
   "noFlowDelaySec": 5
 }
 ```
@@ -221,11 +226,14 @@ Các giá trị trên là ví dụ cấu hình, không phải yêu cầu áp d�
 | `soilDry`, `soilWet` | ADC hiệu chuẩn `[B-1,B-3,C-1,C-3]`; giao diện hiện dùng quy ước ADC 12-bit |
 | `floatLowLevel` | `true`: mức LOW ở ngõ vào phao biểu thị bồn cạn |
 | `flowCalPulsesPerL` | `[A,B,C]`, số xung trên lít |
+| `potDripRateLph` | Object 12 mã `A-1`…`C-4`, lưu lượng đã hiệu chuẩn từng vòi (L/h). Theo yêu cầu hiện tại, STM32 lưu các giá trị này và tính lít bằng lưu lượng × thời gian bơm/van hoạt động; `flowCalPulsesPerL` không thay thế dữ liệu này. |
 | `noFlowDelaySec` | Độ trễ kiểm tra mất dòng sau khi mở van, giây |
 
 Firmware cần kiểm tra kiểu dữ liệu, chiều dài mảng, ngưỡng trên/dưới, giới hạn thời gian/thể tích và hiệu chuẩn phù hợp phần cứng trước khi áp dụng. Khi hợp lệ, lưu cấu hình bền vững để chạy độc lập khi mất mạng. Cần thống nhất cách xử lý cấu hình thiếu trường trước khi phát hành.
 
 Server publish cấu hình với **retain=true**. Sau khi subscribe hoặc reconnect, thiết bị có thể nhận lại cấu hình gần nhất; xử lý việc áp dụng lặp mà không tự khởi động một đợt tưới ngoài dự kiến. Payload hiện chưa có trường version/ACK cấu hình bắt buộc.
+
+Yêu cầu tính lượng nước theo hiệu chuẩn và thời gian được mô tả trong [hướng dẫn lưu lượng 12 vòi](HUONG_DAN_FIRMWARE_LUU_LUONG_12_VOI.md). Đây là yêu cầu cho firmware thực tế, không phải xác nhận firmware đang nạp đã hỗ trợ. Số lít theo cách này là ước tính; cần phân biệt với phép đo dòng chảy liên tục.
 
 ## 7. Topic `/status` — báo kết nối
 

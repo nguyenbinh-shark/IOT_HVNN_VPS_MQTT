@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ClipboardList,
   Clock,
+  Cpu,
   Languages,
   Lock,
   LogIn,
@@ -64,6 +65,7 @@ import {
 import OverviewTab from "./components/OverviewTab";
 import LogsTab from "./components/LogsTab";
 import ConfigTab from "./components/ConfigTab";
+import FirmwarePanel from "./components/FirmwarePanel";
 import { scheduleError } from "./utils/rowASchedule";
 import { ConfirmActionModal, ConnectBackendModal, CsvExportModal, QuickSummaryModal, SensorInfoModal } from "./components/Modals";
 import DetailedChartModal, { ChartMetric } from "./components/DetailedChartModal";
@@ -630,10 +632,10 @@ export default function App() {
   const isGuest = effectiveRole === "guest";
 
   useEffect(() => {
-    if (isGuest && (tab === "logs" || tab === "config")) {
+    if ((isGuest && (tab === "logs" || tab === "config")) || (tab === "firmware" && !canConfigStm32)) {
       setTab("overview");
     }
-  }, [isGuest, tab]);
+  }, [isGuest, canConfigStm32, tab]);
 
   const guardControlPermission = (): boolean => {
     if (canControl) return true;
@@ -1065,8 +1067,11 @@ export default function App() {
       items.push({ id: "config", label: t("tabConfig"), icon: <Sliders className="w-4 h-4" /> });
     }
     items.push({ id: "guide", label: t("tabGuide"), icon: <BookOpen className="w-4 h-4" /> });
+    if (canConfigStm32) {
+      items.push({ id: "firmware", label: t("tabFirmware"), icon: <Cpu className="w-4 h-4 shrink-0" /> });
+    }
     return items;
-  }, [isGuest, t]);
+  }, [isGuest, canConfigStm32, t]);
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-[#f5f7f4] dark:bg-slate-950 text-slate-800 dark:text-slate-100 transition-colors">
@@ -1093,7 +1098,7 @@ export default function App() {
               }`}
             >
               {item.icon}
-              <span>{item.label}</span>
+              <span className={item.id === "firmware" ? "text-left md:whitespace-normal" : undefined}>{item.label}</span>
               {item.id === "logs" && activeAlerts.length > 0 && (
                 <span className="ml-auto px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px]">
                   {activeAlerts.length}
@@ -1617,6 +1622,16 @@ export default function App() {
             <Suspense fallback={<p role="status" className="p-5 text-sm text-slate-500">{t("tabGuide")}…</p>}>
               <GuideTab />
             </Suspense>
+          )}
+
+          {tab === "firmware" && canConfigStm32 && (
+            <FirmwarePanel
+              key={`${apiUrl}-${deviceId}-${mode}-${effectiveRole}-${auth?.username}`}
+              api={api}
+              deviceId={deviceId}
+              isLive={mode === "live"}
+              isAdmin={canConfigStm32}
+            />
           )}
 
           {(tab === "logs" || tab === "config") && isGuest && (
