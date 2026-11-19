@@ -447,7 +447,7 @@ interface SensorInfoModalProps {
   config: SystemConfig;
   onClose: () => void;
   onOpenConfig?: () => void;
-  onUpdatePotRate?: (potCode: string, rateLph: number) => void;
+  onUpdatePotRate?: (potCode: string, rateLph: number) => Promise<void>;
   onOpenChart?: (metric: "soil" | "climate" | "water" | "pump") => void;
 }
 
@@ -460,20 +460,24 @@ export function SensorInfoModal({
   onUpdatePotRate,
   onOpenChart,
 }: SensorInfoModalProps) {
-  if (!sensor) return null;
-
+  const [savingRate, setSavingRate] = useState(false);
+  const [rateError, setRateError] = useState("");
   const [dripRateInput, setDripRateInput] = useState<string>(() => {
-    if (sensor.kind === "drip") {
+    if (sensor?.kind === "drip") {
       return String(config.potDripRateLph?.[sensor.potCode] ?? 2);
     }
     return "2";
   });
 
   useEffect(() => {
-    if (sensor.kind === "drip") {
+    setRateError("");
+    if (sensor?.kind === "drip") {
       setDripRateInput(String(config.potDripRateLph?.[sensor.potCode] ?? 2));
     }
-  }, [sensor, config.potDripRateLph]);
+    // Seed only when opening another sensor; background refreshes must preserve typing/retries.
+  }, [sensor]);
+
+  if (!sensor) return null;
 
   let title = "";
   let hardware = "";
@@ -571,7 +575,7 @@ export function SensorInfoModal({
               <p className="text-[11px] text-slate-500 mt-0.5">{hardware}</p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="p-1 rounded-lg text-slate-400 hover:bg-slate-200/70">
+          <button type="button" disabled={savingRate} onClick={onClose} className="p-1 rounded-lg text-slate-400 hover:bg-slate-200/70">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -586,7 +590,7 @@ export function SensorInfoModal({
             ))}
           </div>
 
-          {sensor.kind === "drip" && (
+          {sensor.kind === "drip" && onUpdatePotRate && (
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
               <label className="block">
                 <span className="text-[11px] font-bold text-slate-700 block">
@@ -597,7 +601,8 @@ export function SensorInfoModal({
                     type="number"
                     step="0.1"
                     min="0.1"
-                    max="50"
+                    max="20"
+                    disabled={savingRate}
                     value={dripRateInput}
                     onChange={(e) => setDripRateInput(e.target.value)}
                     className="flex-1 px-3 py-1.5 text-sm rounded-lg border border-slate-300 bg-white font-bold text-emerald-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
@@ -606,19 +611,31 @@ export function SensorInfoModal({
                   <span className="text-xs font-semibold text-slate-500">L/h</span>
                   <button
                     type="button"
-                    onClick={() => {
-                      const val = parseFloat(dripRateInput);
-                      if (!Number.isNaN(val) && val > 0 && onUpdatePotRate) {
-                        onUpdatePotRate(sensor.potCode, val);
+                    disabled={savingRate}
+                    onClick={async () => {
+                      const val = Number(dripRateInput);
+                      if (!Number.isFinite(val) || val < 0.1 || val > 20) {
+                        setRateError("Nhập lưu lượng từ 0.1 đến 20 L/h.");
+                        return;
+                      }
+                      setSavingRate(true);
+                      setRateError("");
+                      try {
+                        await onUpdatePotRate(sensor.potCode, val);
                         onClose();
+                      } catch (err) {
+                        setRateError(err instanceof Error ? err.message : "Không lưu được lưu lượng. Hãy thử lại.");
+                      } finally {
+                        setSavingRate(false);
                       }
                     }}
                     className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs"
                   >
-                    Lưu
+                    {savingRate ? "Đang lưu…" : "Lưu"}
                   </button>
                 </div>
               </label>
+              {rateError && <p role="alert" className="text-xs text-red-700">{rateError}</p>}
             </div>
           )}
 
@@ -660,6 +677,7 @@ export function SensorInfoModal({
             )}
             <button
               type="button"
+              disabled={savingRate}
               onClick={onClose}
               className="px-4 py-2 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold"
             >

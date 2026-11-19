@@ -39,6 +39,7 @@ from db import (
     User,
     get_db,
 )
+from event_history import present_event
 from mqtt import mqtt_handler
 from websocket_manager import manager
 
@@ -530,105 +531,7 @@ def get_device_events(device_id: str, limit: int = 50, db: Session = Depends(get
         .all()
     )
 
-    cmd_records = (
-        db.query(Command, User.name, User.email)
-        .outerjoin(User, Command.performer_id == User.id)
-        .filter(Command.device_id == device_id, Command.performer_id.isnot(None))
-        .order_by(desc(Command.created_at))
-        .limit(300)
-        .all()
-    )
-    parsed_cmds = []
-    for c, u_name, u_email in cmd_records:
-        r_id = None
-        if c.params_json:
-            try:
-                pj = json.loads(c.params_json)
-                r_id = pj.get("row")
-            except Exception:
-                pass
-        parsed_cmds.append(
-            {
-                "action": (c.action or "").strip().lower(),
-                "row": int(r_id) if isinstance(r_id, (int, str)) and str(r_id).isdigit() else None,
-                "created_at": c.created_at,
-                "performer_name": u_name or u_email,
-            }
-        )
-
-    action_map = {
-        "manual_start": "start",
-        "manual_stop": "stop",
-        "pump_on": "pump_on",
-        "pump_off": "pump_off",
-        "estop": "estop",
-        "reset_water": "reset_water",
-    }
-
-    def _to_naive_utc(val):
-        if val is None:
-            return None
-        if isinstance(val, str):
-            try:
-                dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
-                if dt.tzinfo is not None:
-                    return dt.astimezone(timezone.utc).replace(tzinfo=None)
-                return dt
-            except Exception:
-                return None
-        if isinstance(val, datetime):
-            if val.tzinfo is not None:
-                return val.astimezone(timezone.utc).replace(tzinfo=None)
-            return val
-        return None
-
-    items = []
-    for e in evs:
-        reason = None
-        performer_name = None
-        if e.detail_json:
-            try:
-                parsed = json.loads(e.detail_json)
-                if isinstance(parsed, dict):
-                    reason = parsed.get("reason")
-                    performer_name = parsed.get("performer_name")
-                else:
-                    reason = str(parsed)
-            except Exception:
-                reason = e.detail_json
-
-        if not performer_name and e.type in action_map:
-            target_act = action_map[e.type]
-            e_time = _to_naive_utc(e.received_at) or _to_naive_utc(e.recorded_at)
-            best_cmd = None
-            best_diff = 999999999
-            for pc in parsed_cmds:
-                if pc["action"] == target_act:
-                    if e.row and pc["row"] and e.row != pc["row"]:
-                        continue
-                    c_time = _to_naive_utc(pc["created_at"])
-                    if e_time and c_time:
-                        diff = abs((e_time - c_time).total_seconds())
-                        if diff < best_diff and diff <= 7200:
-                            best_diff = diff
-                            best_cmd = pc
-                    elif not best_cmd:
-                        best_cmd = pc
-            if best_cmd:
-                performer_name = best_cmd["performer_name"]
-
-        items.append(
-            {
-                "id": e.id,
-                "recorded_at": e.recorded_at,
-                "row": e.row,
-                "type": e.type,
-                "liters": e.liters,
-                "reason": reason,
-                "performer_name": performer_name,
-            }
-        )
-    return {"device_id": device_id, "events": items}
+    return {"device_id": device_id, "events": [present_event(db, event) for event in evs]}
 
 
 @router.get("/sensor_data")

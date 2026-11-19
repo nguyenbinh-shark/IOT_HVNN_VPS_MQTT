@@ -2,6 +2,98 @@
 
 @variant dark (&:where(.dark, .dark *));
 
+/* Mobile navigation keeps operation and emergency stop within easy reach. */
+.mobile-header { position: fixed; top: 0; left: 0; right: 0; z-index: 40; background: var(--hmi-panel); border-bottom: 1px solid var(--hmi-line); padding-top: env(safe-area-inset-top); }
+.mobile-header-spacer { height: calc(109px + env(safe-area-inset-top)); flex-shrink: 0; }
+.mobile-header-main { min-height: 64px; padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mobile-brand { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
+.mobile-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mobile-brand-title { font-size: 18px; line-height: 1.15; font-weight: 850; letter-spacing: -.025em; }
+.mobile-brand-subtitle { font-size: 12px; line-height: 1.3; font-weight: 500; color: var(--hmi-muted); }
+.mobile-logo { display: grid; place-items: center; width: 34px; height: 36px; border-radius: 11px; background: #05966920; color: #047857; border: 1px solid #05966935; flex-shrink: 0; }
+html.dark .mobile-logo { color: #6ee7b7; }
+.mobile-header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.mobile-account, .mobile-estop { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; border-radius: 11px; padding: 0 10px; font-size: 12px; font-weight: 750; white-space: nowrap; }
+.mobile-account { border: 1px solid var(--hmi-line); color: var(--hmi-text); background: var(--hmi-inset); }
+.mobile-estop { background: #e11d48; color: #fff; box-shadow: 0 2px 6px #e11d4826; }
+.mobile-estop:disabled { background: #9f344a; opacity: .65; box-shadow: none; }
+.mobile-station-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 12px 8px; }
+.mobile-device-picker { position: relative; min-width: 0; flex: 1; }
+.mobile-device-picker select { appearance: none; width: 100%; min-height: 36px; padding: 6px 24px 6px 8px; border-radius: 8px; border: 1px solid var(--hmi-line); font-size: 12px; font-weight: 650; text-overflow: ellipsis; }
+.mobile-device-picker > svg { position: absolute; top: 11px; right: 7px; pointer-events: none; color: var(--hmi-muted); }
+.mobile-status { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; min-height: 36px; font-size: 12px; font-weight: 700; color: var(--hmi-muted); }
+.mobile-status.is-online { color: #047857; }
+html.dark .mobile-status.is-online { color: #6ee7b7; }
+.mobile-status.is-offline { color: #be123c; }
+html.dark .mobile-status.is-offline { color: #fda4af; }
+.mobile-status.is-demo { color: #b45309; }
+html.dark .mobile-status.is-demo { color: #fcd34d; }
+.mobile-status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.mobile-bottom-nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 30; display: flex; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--hmi-line); background: var(--hmi-panel); box-shadow: 0 -4px 18px #0f172a08; }
+.mobile-bottom-nav > button { display: flex; flex: 1; min-width: 0; min-height: 50px; align-items: center; justify-content: center; flex-direction: column; gap: 4px; border-radius: 11px; color: var(--hmi-muted); font-size: 12px; font-weight: 650; }
+.mobile-bottom-nav > button[aria-current="page"] { color: #047857; background: #05966914; }
+html.dark .mobile-bottom-nav > button[aria-current="page"] { color: #6ee7b7; background: #10b98120; }
+.mobile-nav-icon { position: relative; display: flex; }
+.mobile-nav-icon > svg { width: 21px; height: 21px; }
+.mobile-alert-count { position: absolute; top: -7px; left: 13px; padding: 0 4px; min-width: 16px; border-radius: 9px; background: #e11d48; color: white; font-size: 10px; line-height: 16px; }
+.mobile-menu { position: fixed; inset: auto 0 0; margin: 0 auto; padding: 0; width: 100%; max-width: 480px; max-height: min(85dvh, 760px); overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--hmi-line); border-bottom: 0; border-radius: 24px 24px 0 0; background: var(--hmi-panel); color: var(--hmi-text); box-shadow: 0 -12px 48px #0003; }
+.mobile-menu::backdrop { background: #08151099; backdrop-filter: blur(3px); }
+html:has(.mobile-menu[open]) { overflow: hidden; }
+.mobile-menu-heading { position: sticky; top: 0; background: var(--hmi-panel); z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 20px 16px; border-bottom: 1px solid var(--hmi-line); }
+.mobile-menu-heading h2 { font-size: 18px; font-weight: 800; }
+.mobile-menu-heading p { margin-top: 3px; font-size: 13px; color: var(--hmi-muted); overflow-wrap: anywhere; }
+.mobile-menu-close { display: grid; place-items: center; min-width: 44px; min-height: 44px; border-radius: 12px; background: var(--hmi-raised); }
+.mobile-menu-body { padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
+.mobile-mode-section { padding: 14px; border-radius: 16px; border: 1px solid var(--hmi-line); background: var(--hmi-inset); margin-bottom: 12px; }
+.mobile-mode-section h3 { font-size: 13px; font-weight: 700; margin-bottom: 10px; }
+.mobile-mode-switch { display: flex; padding: 4px; gap: 4px; border-radius: 12px; background: var(--hmi-raised); }
+.mobile-mode-switch button { flex: 1; min-height: 44px; border-radius: 9px; font-size: 14px; font-weight: 700; }
+.mobile-mode-switch button[aria-pressed="true"] { background: #047857; color: white; }
+.mobile-mode-switch button:last-child[aria-pressed="true"] { background: #fbbf24; color: #422006; }
+.mobile-connection-detail { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 13px; color: var(--hmi-muted); }
+.mobile-menu-links { display: grid; gap: 3px; }
+.mobile-menu-links button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 10px 14px; text-align: left; border-radius: 12px; font-size: 14px; font-weight: 600; }
+.mobile-menu-links button:hover { background: var(--hmi-raised); }
+.mobile-menu-links svg { flex-shrink: 0; color: var(--hmi-muted); }
+
+.hydraulic-stat { display: flex; flex-direction: column; justify-content: space-between; gap: 7px; min-width: 0; min-height: 102px; padding: 11px 10px; border: 1px solid var(--hmi-line); border-radius: 13px; background: var(--hmi-inset); text-align: left; font-variant-numeric: tabular-nums; }
+.hydraulic-stat:hover { background: var(--hmi-raised); }
+.hydraulic-stat-heading { display: flex; align-items: center; justify-content: space-between; gap: 5px; font-size: 12px; font-weight: 650; color: var(--hmi-muted); }
+.hydraulic-stat-heading > span { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.hydraulic-stat-heading svg { flex-shrink: 0; }
+.hydraulic-stat-value { font-size: 20px; line-height: 1.2; font-weight: 800; overflow-wrap: anywhere; }
+.hydraulic-stat-value small { font-size: 14px; font-weight: 650; }
+.hydraulic-stat-pair { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 6px; row-gap: 3px; font-size: 17px; line-height: 1.25; font-weight: 800; }
+.hydraulic-stat-pair > span { white-space: nowrap; }
+.hydraulic-stat-pair small { font-size: 12px; font-weight: 650; }
+.hydraulic-stat-meta { font-size: 12px; line-height: 1.35; }
+.hydraulic-water-breakdown { display: flex; flex-wrap: wrap; column-gap: 7px; row-gap: 2px; }
+
+.hydraulic-mode-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 6px 12px; min-height: 38px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--hmi-muted); font-weight: 650; transition: background-color .15s, border-color .15s, color .15s; white-space: nowrap; }
+.hydraulic-mode-button:not(:disabled):not([aria-pressed="true"]):hover { background: var(--hmi-panel); color: var(--hmi-text); }
+.hydraulic-mode-button[aria-pressed="true"] { color: #fff; font-weight: 850; box-shadow: 0 2px 5px #0f172a26; }
+.hydraulic-mode-button[data-mode="auto"][aria-pressed="true"] { background: #047857; border-color: #059669; }
+.hydraulic-mode-button[data-mode="manual"][aria-pressed="true"] { background: #b45309; border-color: #d97706; }
+.hydraulic-mode-button:disabled:not([aria-pressed="true"]) { opacity: .55; }
+.hydraulic-mode-button svg { flex-shrink: 0; }
+
+@media (max-width: 767px) {
+  .hmi-main { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
+  html { scroll-padding-top: calc(120px + env(safe-area-inset-top)); scroll-padding-bottom: 80px; }
+  .hydraulic-panel > div:first-child { align-items: flex-start; gap: 10px; }
+  .hydraulic-heading { flex: 1; min-width: 90px; }
+  .hydraulic-mode-controls { gap: 0; }
+  .hydraulic-mode-controls [role="group"] button { min-height: 38px; padding-left: 10px; padding-right: 10px; }
+}
+@media (max-width: 359px) {
+  .mobile-brand .mobile-logo { display: none; }
+  .mobile-header-main { padding-left: 10px; padding-right: 10px; }
+}
+@media (min-width: 768px) {
+  .mobile-header, .mobile-bottom-nav { display: none; }
+  html { scroll-padding-top: 76px; }
+}
+
 /* Shared surfaces keep the dashboard, forms and dialogs in the same palette. */
 :root {
   color-scheme: light;

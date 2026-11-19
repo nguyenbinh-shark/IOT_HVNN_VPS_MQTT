@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from sqlalchemy import desc
 
 from bridge import data_queue
+from event_history import present_event
 from firmware_ota import ota_state, STATUS_TOPIC as OTA_STATUS_TOPIC
 from db import Alert, Command, Device, EventLog, History, SensorData, SessionLocal, TelemetryLog, User
 
@@ -458,49 +459,6 @@ class MQTTHandler:
             dev.status = "online"
             dev.last_seen_at = now_dt
 
-            # Check if manual event or pump event, match with recent command to know who triggered it
-            performer_name = None
-            action_map = {
-                "manual_start": "start",
-                "manual_stop": "stop",
-                "pump_on": "pump_on",
-                "pump_off": "pump_off",
-                "estop": "estop",
-                "reset_water": "reset_water",
-            }
-            if ev_type in action_map:
-                target_act = action_map[ev_type]
-                try:
-                    recent_cmds = (
-                        db.query(Command, User.name, User.email)
-                        .outerjoin(User, Command.performer_id == User.id)
-                        .filter(Command.device_id == device_id, Command.performer_id.isnot(None))
-                        .order_by(desc(Command.created_at))
-                        .limit(20)
-                        .all()
-                    )
-                    for cmd_obj, u_name, u_email in recent_cmds:
-                        if (cmd_obj.action or "").strip().lower() == target_act:
-                            if row_id is not None and isinstance(row_id, int) and row_id > 0:
-                                try:
-                                    pj = json.loads(cmd_obj.params_json or "{}")
-                                    if pj.get("row") and int(pj.get("row")) != int(row_id):
-                                        continue
-                                except Exception:
-                                    pass
-                            performer_name = u_name or u_email
-                            break
-                except Exception as exc_cmd:
-                    logger.warning("Error matching command performer: %s", exc_cmd)
-
-            if performer_name:
-                if detail is None:
-                    detail = {"performer_name": performer_name}
-                elif isinstance(detail, dict):
-                    detail["performer_name"] = performer_name
-                elif isinstance(detail, str):
-                    detail = {"reason": detail, "performer_name": performer_name}
-
             ev = EventLog(
                 device_id=device_id,
                 row=int(row_id) if isinstance(row_id, int) else None,
@@ -529,6 +487,7 @@ class MQTTHandler:
 
             db.commit()
             db.refresh(ev)
+            event_view = present_event(db, ev)
 
             cf_payload = {
                 "device_id": device_id,
@@ -546,16 +505,7 @@ class MQTTHandler:
                         "kind": "event",
                         "record_id": ev.id,
                         "device_id": device_id,
-                        "data": {
-                            "id": ev.id,
-                            "device_id": device_id,
-                            "recorded_at": recorded_at,
-                            "row": row_id,
-                            "type": ev_type,
-                            "liters": liters,
-                            "reason": reason_str,
-                            "performer_name": performer_name,
-                        },
+                        "data": {**event_view, "device_id": device_id},
                         "cf_payload": cf_payload,
                         "timestamp": now_iso,
                     },

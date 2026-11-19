@@ -14,6 +14,7 @@ import sys
 import tempfile
 import urllib.request
 import zipfile
+from datetime import timedelta
 
 ROOT = Path("C:/backend").resolve()
 bundle = Path(sys.argv[1]).resolve()
@@ -50,6 +51,24 @@ with tempfile.TemporaryDirectory(prefix="hvnn-ota-web-") as temp:
             raise RuntimeError("Path outside backend")
         if digest(stage / "payload" / rel) != expected:
             raise RuntimeError(f"Bundle checksum failed: {rel}")
+    if manifest.get("require_idle_programmer"):
+        # Read the running process, not a new ProgrammerState reconstructed from
+        # active.json. Never restart the web bridge during a known active flash.
+        sys.path.insert(0, str(ROOT))
+        from dotenv import load_dotenv
+        load_dotenv(ROOT / ".env")
+        from auth import create_access_token
+        from db import SessionLocal, User
+        with SessionLocal() as db:
+            admin = db.query(User).filter(User.role == "admin").first()
+            if admin is None:
+                raise RuntimeError("No admin available for read-only deployment preflight")
+            token = create_access_token({"sub": admin.id, "role": "admin"}, expires_delta=timedelta(minutes=2))
+        request = urllib.request.Request("http://127.0.0.1:10000/firmware/status", headers={"Authorization": "Bearer " + token})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            current = json.load(response)
+        if (current.get("operation") or {}).get("state") in ("queued", "running"):
+            raise RuntimeError("Programmer is flashing; no deployment applied")
     backup = ROOT / "deployment-backups" / manifest["release"]
     backup.mkdir(parents=True, exist_ok=False)
     originals = {}
@@ -64,7 +83,8 @@ with tempfile.TemporaryDirectory(prefix="hvnn-ota-web-") as temp:
     helper = stage / "restart_backend.py"
     os.chdir(ROOT)
     try:
-        for rel in files:
+        # Publish the entry page only after all of its new assets are present.
+        for rel in sorted(files, key=lambda path: path == "static/index.html"):
             dest = ROOT / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(stage / "payload" / rel, dest)

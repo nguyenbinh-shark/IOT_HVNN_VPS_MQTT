@@ -3,47 +3,6 @@ import { AlertCircle, CheckCircle2, Clock, Info, User } from "lucide-react";
 import type { AlertItem, CommandRecord, IrrigationEvent, MqttMessageLog } from "../types";
 import { EVENT_META, formatRowName } from "../types";
 
-function getPerformerForEvent(ev: IrrigationEvent, commands: CommandRecord[]): string | null {
-  if (ev.performer_name) return ev.performer_name;
-
-  const type = ev.type || "";
-  const isStart = type.includes("start") || type === "pump_on";
-  const isStop = type.includes("stop") || type === "pump_off";
-  if (!isStart && !isStop && type !== "estop") return null;
-
-  const targetAction = isStart
-    ? (type === "pump_on" ? "pump_on" : "start")
-    : (type === "pump_off" ? "pump_off" : (type === "estop" ? "estop" : "stop"));
-
-  const evTime = new Date(ev.recorded_at).getTime();
-  let bestCmd: CommandRecord | null = null;
-  let minDiff = 1800000; // 30 phút
-
-  for (const cmd of commands) {
-    if (!cmd.performer_name) continue;
-    const cmdAction = (cmd.action || "").trim().toLowerCase();
-    if (cmdAction !== targetAction) continue;
-
-    if (ev.row && cmd.params) {
-      const cmdRow = typeof cmd.params === "object" ? (cmd.params as Record<string, any>).row : null;
-      if (cmdRow && Number(cmdRow) !== Number(ev.row)) continue;
-    }
-
-    const cmdTime = new Date(cmd.created_at || (cmd as any).executed_at || 0).getTime();
-    if (cmdTime > 0 && !isNaN(cmdTime) && !isNaN(evTime)) {
-      const diff = Math.abs(evTime - cmdTime);
-      if (diff < minDiff) {
-        minDiff = diff;
-        bestCmd = cmd;
-      }
-    } else if (!bestCmd) {
-      bestCmd = cmd;
-    }
-  }
-
-  return bestCmd?.performer_name ?? null;
-}
-
 interface LogsTabProps {
   events: IrrigationEvent[];
   mqttMessages: MqttMessageLog[];
@@ -185,7 +144,8 @@ export default function LogsTab({ events, mqttMessages, showMqttMessages, alerts
                       ? "bg-amber-100 text-amber-800"
                       : "bg-emerald-50 text-emerald-800";
 
-                const performer = getPerformerForEvent(ev, commands);
+                // Attribution is resolved by the backend using receive time and row.
+                const performer = ev.performer_name || null;
                 const isStart = ev.type.includes("start") || ev.type === "pump_on";
                 const isStop = ev.type.includes("stop") || ev.type === "pump_off";
                 const performerLabel = isStart ? "Người bật" : isStop ? "Người tắt" : "Người thực hiện";

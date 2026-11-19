@@ -172,6 +172,16 @@ export const EVENT_META: Record<string, EventMeta> = {
     level: "info",
     hint: "Người vận hành đã đóng van từ xa.",
   },
+  auto_stop: {
+    label: "Kết thúc tưới tự động",
+    level: "info",
+    hint: "Hệ thống tự dừng theo điều kiện tưới đã cài đặt.",
+  },
+  cycle_cancelled: {
+    label: "Đợt tưới bị hủy",
+    level: "info",
+    hint: "Đợt tưới kết thúc do trạng thái khóa/hủy của thiết bị.",
+  },
   pump_on: {
     label: "Bật bơm thủ công",
     level: "info",

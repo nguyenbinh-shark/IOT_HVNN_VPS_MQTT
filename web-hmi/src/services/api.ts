@@ -94,11 +94,19 @@ export function normalizeTelemetry(raw: Record<string, unknown>, fallbackDeviceI
 }
 
 export type FirmwareImage = { id: string; filename: string; size: number; sha256: string };
+export type FirmwareResetTarget = "esp32" | "stm32" | "ec600n";
 export type FirmwareStatus = {
   device_id: string; configured: boolean; mqtt_connected: boolean;
   last_seen: number | null; stm32_link: string; detail: string; probe_ready: boolean;
-  operation: { state: string; detail: string; filename?: string } | null;
+  operation: { state: string; detail: string; filename?: string; phase?: string; started_at?: number; last_progress_at?: number } | null;
   logs: { time: number; message: string }[];
+  programmer: {
+    device_id?: string; ip?: string; firmware?: string; boot_reason?: number;
+    uptime_s?: number; rssi?: number; busy?: boolean;
+    mqtt_state: "online" | "offline" | "recent" | "unknown";
+    last_seen_age_s: number | null; heartbeat_supported: boolean; timeout_s: number;
+  };
+  reset: { target?: FirmwareResetTarget; state: string; detail: string; requested_at: number } | null;
 };
 
 export class BackendApi {
@@ -125,7 +133,15 @@ export class BackendApi {
     return this.request("firmware/check", { method: "POST", body: JSON.stringify({ device_id: deviceId }) });
   }
 
-  flashFirmware(deviceId: string, imageId: string): Promise<unknown> {
+  resetEsp32(deviceId: string): Promise<NonNullable<FirmwareStatus["reset"]>> {
+    return this.resetFirmwareDevice(deviceId, "esp32");
+  }
+
+  resetFirmwareDevice(deviceId: string, target: FirmwareResetTarget): Promise<NonNullable<FirmwareStatus["reset"]>> {
+    return this.request(`firmware/reset-${target}`, { method: "POST", body: JSON.stringify({ device_id: deviceId, confirm_restart: true }) });
+  }
+
+  flashFirmware(deviceId: string, imageId: string): Promise<NonNullable<FirmwareStatus["operation"]>> {
     return this.request("firmware/flash", { method: "POST", body: JSON.stringify({ device_id: deviceId, image_id: imageId, confirm_target_and_stopped: true }) });
   }
 

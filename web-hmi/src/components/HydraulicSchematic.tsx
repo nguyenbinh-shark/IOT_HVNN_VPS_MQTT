@@ -1,5 +1,5 @@
 import React, { useMemo } from "react";
-import { Droplets, Power, RotateCcw, ShieldCheck, Thermometer, Waves, Maximize2 } from "lucide-react";
+import { Check, Droplets, Power, RotateCcw, ShieldCheck, Thermometer, Waves, Maximize2 } from "lucide-react";
 import type { ControlMode, SelectedSensor, SystemConfig, TelemetrySample } from "../types";
 import { formatPotName, formatRowName } from "../types";
 import { useThemeLanguage } from "../context/ThemeLanguageContext";
@@ -225,7 +225,7 @@ export default function HydraulicSchematic({
   onOpenChart,
   history,
 }: HydraulicSchematicProps) {
-  const { theme, t } = useThemeLanguage();
+  const { theme, lang, t } = useThemeLanguage();
   const isDark = theme === "dark";
   const tankOk = sample ? sample.tank_ok : null;
   const pumpOn = sample?.pump_on ?? false;
@@ -313,12 +313,16 @@ export default function HydraulicSchematic({
   ];
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-4 transition-colors">
+    <div className="hydraulic-panel bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 p-3 sm:p-5 shadow-xs space-y-4 transition-colors">
       {/* Tiêu đề, chọn chế độ AUTO / THỦ CÔNG & chú giải */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-extrabold text-slate-900 dark:text-slate-100">{t("schematicTitle")}</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
+        <div className="hydraulic-heading">
+          <h2 className="text-base font-extrabold text-slate-900 dark:text-slate-100"><span className="md:hidden">{lang === "vi" ? "Vận hành" : "Operation"}</span><span className="hidden md:inline">{t("schematicTitle")}</span></h2>
+          <details className="md:hidden text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <summary className="cursor-pointer">{lang === "vi" ? "Thông tin chế độ" : "About this mode"}</summary>
+            <p className="pt-1 leading-relaxed">{controlMode === "auto" ? t("autoDesc") : t("manualDesc")}</p>
+          </details>
+          <p className="hidden md:block text-xs text-slate-500 dark:text-slate-400">
             {controlMode === "auto" ? (
               <>
                 <strong>{t("autoMode")}:</strong> {t("autoDesc")}
@@ -331,38 +335,36 @@ export default function HydraulicSchematic({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="hydraulic-mode-controls flex flex-wrap items-center gap-3">
           <div
-            className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 text-xs font-bold border border-slate-200/80 dark:border-slate-700"
+            className="inline-flex gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1 text-xs font-bold border border-slate-200/80 dark:border-slate-700"
             role="group"
             aria-label="Chế độ điều khiển STM32"
           >
             <button
               type="button"
               disabled={!canControl || busy}
+              aria-pressed={controlMode === "auto"}
+              data-mode="auto"
               onClick={() => {
                 if (controlMode !== "auto") onChangeControlMode("auto");
               }}
-              className={`px-3 py-1 rounded-lg transition-colors disabled:opacity-60 cursor-pointer ${
-                controlMode === "auto"
-                  ? "bg-emerald-700 text-white shadow-xs font-black"
-                  : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-              }`}
+              className="hydraulic-mode-button"
             >
+              {controlMode === "auto" && <Check size={14} aria-hidden="true" />}
               {t("autoMode")}
             </button>
             <button
               type="button"
               disabled={!canControl || busy}
+              aria-pressed={controlMode === "manual"}
+              data-mode="manual"
               onClick={() => {
                 if (controlMode !== "manual") onChangeControlMode("manual");
               }}
-              className={`px-3 py-1 rounded-lg transition-colors disabled:opacity-60 cursor-pointer ${
-                controlMode === "manual"
-                  ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs font-black"
-                  : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
-              }`}
+              className="hydraulic-mode-button"
             >
+              {controlMode === "manual" && <Check size={14} aria-hidden="true" />}
               {t("manualMode")}
             </button>
           </div>
@@ -378,8 +380,51 @@ export default function HydraulicSchematic({
         </div>
       </div>
 
-      {/* Thanh HUD đồ thị mini thời gian thực (Sparklines) ngay trên sơ đồ */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs tabular-nums">
+      {/* Mobile shows current values; each tile opens its detailed chart. */}
+      <div className="hydraulic-quick-stats grid grid-cols-2 gap-2 md:hidden">
+        <button type="button" className="hydraulic-stat" onClick={() => onOpenChart?.("pump")} disabled={!onOpenChart}
+          aria-label={lang === "vi" ? "Xem chi tiết bơm và bồn nước" : "View pump and tank details"}>
+          <span className="hydraulic-stat-heading"><span><Power size={14} />{lang === "vi" ? "Bơm & bồn" : "Pump & tank"}</span><Maximize2 size={12} /></span>
+          <span className={`hydraulic-stat-value ${sample && pumpOn ? "text-emerald-700 dark:text-emerald-400" : "text-slate-700 dark:text-slate-200"}`}>
+            {!sample ? "—" : pumpOn ? (lang === "vi" ? "Đang chạy" : "Running") : (lang === "vi" ? "Đã dừng" : "Stopped")}
+          </span>
+          <span className={`hydraulic-stat-meta ${tankOk === false ? "text-rose-700 dark:text-rose-300" : "text-slate-500 dark:text-slate-400"}`}>
+            {tankOk === null ? (lang === "vi" ? "Bồn: chưa có dữ liệu" : "Tank: no data") : tankOk ? t("tankOk") : t("tankEmpty")}
+          </span>
+        </button>
+
+        <button type="button" className="hydraulic-stat" onClick={() => (onOpenChart ? onOpenChart("climate") : onSelectSensor({ kind: "sht31" }))}
+          aria-label={lang === "vi" ? "Xem biểu đồ nhiệt độ và độ ẩm không khí" : "View temperature and humidity chart"}>
+          <span className="hydraulic-stat-heading"><span><Thermometer size={14} />{lang === "vi" ? "Không khí" : "Air"}</span><Maximize2 size={12} /></span>
+          <span className="hydraulic-stat-pair">
+            <span className="text-amber-700 dark:text-amber-400">{sample?.temp_c != null ? `${sample.temp_c.toFixed(1)}°C` : "—°C"}</span>
+            <span className="text-sky-700 dark:text-sky-400">{sample?.rh_pct != null ? `${sample.rh_pct.toFixed(0)}%` : "—%"}</span>
+          </span>
+          <span className="hydraulic-stat-meta text-slate-500 dark:text-slate-400">VPD {sample?.vpd_kpa != null ? `${sample.vpd_kpa.toFixed(2)} kPa` : "—"}</span>
+        </button>
+
+        <button type="button" className="hydraulic-stat" onClick={() => (onOpenChart ? onOpenChart("soil") : onSelectSensor({ kind: "soil", row: 2, pot: 1, index: 0 }))}
+          aria-label={lang === "vi" ? "Xem biểu đồ độ ẩm đất hàng B và C" : "View soil moisture chart for rows B and C"}>
+          <span className="hydraulic-stat-heading"><span><Droplets size={14} />{lang === "vi" ? "Độ ẩm đất" : "Soil moisture"}</span><Maximize2 size={12} /></span>
+          <span className="hydraulic-stat-pair">
+            <span className="text-amber-700 dark:text-amber-400"><small>B</small> {h2Avg != null ? `${h2Avg.toFixed(1)}%` : "—%"}</span>
+            <span className="text-emerald-700 dark:text-emerald-400"><small>C</small> {h3Avg != null ? `${h3Avg.toFixed(1)}%` : "—%"}</span>
+          </span>
+          <span className="hydraulic-stat-meta text-slate-500 dark:text-slate-400">{lang === "vi" ? "Trung bình mỗi hàng" : "Average per row"}</span>
+        </button>
+
+        <button type="button" className="hydraulic-stat" onClick={() => onOpenChart?.("water")} disabled={!onOpenChart}
+          aria-label={lang === "vi" ? "Xem biểu đồ lượng nước tưới hôm nay" : "View today's irrigation water chart"}>
+          <span className="hydraulic-stat-heading"><span><Waves size={14} />{lang === "vi" ? "Nước hôm nay" : "Water today"}</span><Maximize2 size={12} /></span>
+          <span className="hydraulic-stat-value text-sky-800 dark:text-sky-300">{sample ? totalL.toFixed(2) : "—"} <small>L</small></span>
+          <span className="hydraulic-stat-meta hydraulic-water-breakdown text-slate-500 dark:text-slate-400">
+            {rows.map((row, index) => <span key={row.id}>{["A", "B", "C"][index]}: {sample ? row.daily_l.toFixed(1) : "—"}</span>)}
+          </span>
+        </button>
+      </div>
+
+      {/* Desktop retains the mini charts and inline controls. */}
+      <div className="hidden md:grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs tabular-nums">
         {/* Card 1: Bơm & Bồn nước */}
         <div
           onClick={() => onOpenChart?.("pump")}
@@ -1213,12 +1258,16 @@ export default function HydraulicSchematic({
                   </text>
                 </g>
 
-                {/* Thẻ thể tích nước tích lũy của Hàng (đặt gọn gàng ngay dưới Van, bấm để reset) */}
+                {/* Thẻ thể tích nước tích lũy của Hàng (đặt gọn gàng ngay dưới Van) */}
                 <g
                   className={canControl && onResetWater ? "cursor-pointer group" : ""}
-                  onClick={() => canControl && onResetWater && onResetWater(spec.id)}
+                  onClick={canControl && onResetWater ? () => onResetWater(spec.id) : undefined}
                 >
-                  <title>Bấm để đặt lại (reset) lượng nước {spec.title} về 0 L</title>
+                  <title>
+                    {canControl && onResetWater
+                      ? `Bấm để đặt lại (reset) lượng nước ${spec.title} về 0 L`
+                      : `Lượng nước tích lũy hôm nay (${spec.title}): ${rowData.daily_l.toFixed(2)} L`}
+                  </title>
                   <rect
                     x="156"
                     y={y + 16}
@@ -1228,7 +1277,7 @@ export default function HydraulicSchematic({
                     fill={isFlowing ? "#e0f2fe" : "#ffffff"}
                     stroke={isFlowing ? "#0284c7" : "#cbd5e1"}
                     strokeWidth="1"
-                    className="transition-colors hover:stroke-sky-500 hover:fill-sky-50"
+                    className={canControl && onResetWater ? "transition-colors hover:stroke-sky-500 hover:fill-sky-50" : "transition-colors"}
                   />
                   <text
                     x="192"
@@ -1236,7 +1285,7 @@ export default function HydraulicSchematic({
                     textAnchor="middle"
                     className={`text-[9px] font-extrabold tabular-nums select-none ${isFlowing ? "fill-sky-900" : "fill-slate-700"}`}
                   >
-                    {rowData.daily_l.toFixed(2)} L ↺
+                    {canControl && onResetWater ? `${rowData.daily_l.toFixed(2)} L ↺` : `${rowData.daily_l.toFixed(2)} L`}
                   </text>
                 </g>
 

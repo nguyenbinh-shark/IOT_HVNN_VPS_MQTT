@@ -5,6 +5,7 @@ station per broker namespace; only a fresh, non-retained probe enables flashing.
 """
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -26,6 +27,13 @@ MAX_IMAGE = 256 * 1024
 FLASH_TOPIC = "esp32/to_stm32/flash"
 CHECK_TOPIC = "esp32/to_stm32/check"
 STATUS_TOPIC = "esp32/status"
+RESET_ESP32_TOPIC = "stm32/to_esp32/reset"
+RESET_TOPICS = {"esp32": RESET_ESP32_TOPIC, "stm32": "esp32/to_stm32/reset/stm32", "ec600n": "esp32/to_stm32/reset/ec600n"}
+RESET_LABELS = {"esp32": "ESP32", "stm32": "STM32", "ec600n": "EC600N"}
+RESET_PENDING_STATES = ("requested", "restarting", "pulsing")
+PRESENCE_WAIT_SECONDS = 90
+DOWNLOAD_WAIT_SECONDS = 120
+FINALIZE_WAIT_SECONDS = 120
 
 
 def storage_dir():
@@ -46,14 +54,43 @@ class ProgrammerState:
         self.detail = "Chưa nhận phản hồi ESP32"
         self.operation = None
         self.logs = []
+        self.programmer = {}
+        self.presence_supported = False
+        self.offline_at = 0.0
+        self.reset = None
+
+    def mark_unknown(self, detail):
+        self.operation.update(state="unknown", detail=detail)
+        self.probe_at = 0
+        self.check_requested = 0
 
     def snapshot(self):
         with self.lock:
+            now = time.time()
             marker = storage_dir() / "active.json"
             if self.operation is None and marker.exists():
-                self.operation = {"state": "unknown", "detail": "Máy chủ đã khởi động lại; cần kiểm tra STM32 trước khi gửi lại.", "started_at": 0}
-            if self.operation and self.operation["state"] in ("queued", "running") and time.time() - self.operation["started_at"] > 600:
-                self.operation.update(state="unknown", detail="Quá thời gian chờ phản hồi. Chưa xác nhận kết quả nạp; hãy kiểm tra STM32.")
+                try:
+                    saved = json.loads(marker.read_text(encoding="utf-8"))
+                    self.operation = saved if isinstance(saved, dict) else {}
+                except (OSError, ValueError):
+                    self.operation = {}
+                self.operation.setdefault("started_at", 0)
+                self.mark_unknown("Máy chủ đã khởi động lại; kết quả lần nạp trước chưa được xác nhận. Kiểm tra STM32 trước khi gửi lại.")
+            op = self.operation
+            if op and op["state"] in ("queued", "running"):
+                if op.get("phase") == "download" and now - op.get("last_progress_at", op["started_at"]) > DOWNLOAD_WAIT_SECONDS:
+                    self.mark_unknown("Đã chờ tải firmware hơn 120 giây mà chưa nhận kết quả từ ESP32. Chưa xác nhận kết quả nạp; không tự gửi lại lệnh.")
+                elif op.get("phase") == "finalize" and now - op.get("last_progress_at", op["started_at"]) > FINALIZE_WAIT_SECONDS:
+                    self.mark_unknown("ESP32 đã báo kiểm tra dữ liệu 100% nhưng hơn 120 giây chưa báo kết quả cuối cùng. Chưa xác nhận STM32 đã chạy lại; không tự gửi lại lệnh.")
+                elif now - op["started_at"] > 600:
+                    self.mark_unknown("Quá thời gian chờ phản hồi. Chưa xác nhận kết quả nạp; hãy kiểm tra STM32.")
+            age = max(0, int(now - self.last_seen)) if self.last_seen else None
+            if self.offline_at:
+                mqtt_state = "offline"
+            elif age is not None and age <= PRESENCE_WAIT_SECONDS:
+                mqtt_state = "online" if self.presence_supported else "recent"
+            else:
+                mqtt_state = "offline" if self.presence_supported else "unknown"
             return {
                 "device_id": station_id(),
                 "configured": bool(station_id()),
@@ -61,9 +98,12 @@ class ProgrammerState:
                 "last_seen": self.last_seen or None,
                 "stm32_link": self.link,
                 "detail": self.detail,
-                "probe_ready": self.link == "connected" and time.time() - self.probe_at < 60,
+                "probe_ready": self.link == "connected" and self.probe_at > 0,
                 "operation": dict(self.operation) if self.operation else None,
                 "logs": list(self.logs),
+                "programmer": {**self.programmer, "mqtt_state": mqtt_state, "last_seen_age_s": age,
+                               "heartbeat_supported": self.presence_supported, "timeout_s": PRESENCE_WAIT_SECONDS},
+                "reset": dict(self.reset) if self.reset else None,
             }
 
     def receive(self, payload, retained=False):
@@ -76,12 +116,71 @@ class ProgrammerState:
             # The download URL carries a temporary capability. Do not expose it
             # in UI logs, even when echoed by the unmodified ESP32 firmware.
             text = re.sub(r"https?://\S+", "[tệp firmware]", text)
+            if text.startswith("offline "):
+                peer = text.split()[1] if len(text.split()) > 1 else ""
+                if self.programmer.get("device_id") and peer != self.programmer["device_id"]:
+                    return
+                self.offline_at = now
+                self.probe_at = 0
+                self.check_requested = 0
+                self.link = "unknown"
+                if self.operation and self.operation["state"] in ("queued", "running"):
+                    self.mark_unknown("MQTT báo ESP32 mất kết nối khi đang nạp. Kết quả chưa được xác nhận.")
+                self.logs.append({"time": now, "message": text})
+                self.logs = self.logs[-80:]
+                return
             self.last_seen = now
+            self.offline_at = 0
+            if text.startswith(("online ", "heartbeat ")):
+                parts = text.split()
+                if len(parts) > 1 and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", parts[1]):
+                    self.programmer["device_id"] = parts[1]
+                fields = dict(re.findall(r"\b(ip|fw|boot_reason|uptime_s|rssi|busy|presence)=([^\s]+)", text))
+                try:
+                    self.programmer["ip"] = str(ipaddress.ip_address(fields["ip"]))
+                except (KeyError, ValueError):
+                    pass
+                if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", fields.get("fw", "")):
+                    self.programmer["firmware"] = fields["fw"]
+                for key in ("boot_reason", "uptime_s", "rssi"):
+                    try:
+                        self.programmer[key] = int(fields[key])
+                    except (KeyError, ValueError):
+                        pass
+                if fields.get("busy") in ("0", "1"):
+                    self.programmer["busy"] = fields["busy"] == "1"
+                self.presence_supported = fields.get("presence") == "1" or text.startswith("heartbeat ")
+            if text.startswith("heartbeat "):
+                # Liveness only: heartbeat never authorizes SWD or fills the log.
+                return
             self.logs.append({"time": now, "message": text})
             self.logs = self.logs[-80:]
             if text.startswith("online "):
+                if self.reset and self.reset.get("target", "esp32") == "esp32" and self.reset["state"] in ("requested", "restarting", "unknown"):
+                    self.reset.update(state="reconnected", detail="Đã nhận ESP32 kết nối lại MQTT. Kiểm tra STM32 trước khi nạp.")
                 self.probe_at = 0
+                self.check_requested = 0
                 self.link = "unknown"
+                self.detail = text
+                if self.operation and self.operation["state"] in ("queued", "running"):
+                    self.mark_unknown("ESP32 vừa kết nối lại MQTT khi đang nạp. Có thể thiết bị đã khởi động lại hoặc mất kết nối; kết quả lần nạp chưa được xác nhận. Kiểm tra STM32 trước khi thử lại.")
+            if self.reset and self.reset["state"] in RESET_PENDING_STATES:
+                target = self.reset.get("target", "esp32")
+                if target == "esp32" and text.startswith("reset esp32: restarting"):
+                    self.reset.update(state="restarting", detail="ESP32 đã nhận lệnh reset; đang chờ kết nối lại MQTT.")
+                    self.probe_at = 0
+                elif text.startswith(f"reset {target}: refused") or text.startswith(("busy:", "job queue full")):
+                    self.reset.update(state="refused", detail=f"ESP32 từ chối reset {RESET_LABELS[target]} vì đang bận.")
+                elif target == "stm32" and text.startswith("reset stm32: OK"):
+                    self.reset.update(state="acknowledged", detail="ESP32 báo đã gửi reset STM32 qua SWD. Đối chiếu telemetry mới sau khi STM32 khởi động lại.")
+                elif target == "stm32" and text.startswith("reset stm32: FAILED"):
+                    self.reset.update(state="failed", detail="ESP32 báo reset STM32 thất bại. Xem nhật ký phản hồi để kiểm tra SWD.")
+                elif target == "ec600n" and text.startswith("reset ec600n: FAILED"):
+                    self.reset.update(state="failed", detail="ESP32 báo không phát được xung reset EC600N. Xem nhật ký phản hồi.")
+                elif target == "ec600n" and text.startswith("reset ec600n: HIGH"):
+                    self.reset.update(state="pulsing", detail="ESP32 đang phát xung yêu cầu STM32 reset EC600N.")
+                elif target == "ec600n" and text.startswith(("reset ec600n: pulse done", "reset ec600n: burst done")):
+                    self.reset.update(state="pulse_sent", detail="ESP32 báo đã phát xong xung reset EC600N. Cần đối chiếu telemetry để xác nhận modem kết nối lại.")
             if text.startswith("stm32: DISCONNECTED") or "stm32=DISCONNECTED" in text:
                 self.link = "disconnected"
                 self.probe_at = 0
@@ -98,17 +197,24 @@ class ProgrammerState:
             op = self.operation
             if op and op["state"] in ("queued", "running"):
                 if text.startswith("flash: downloading "):
-                    op.update(state="running", detail=text)
+                    op.update(state="running", phase="download", detail=text, last_progress_at=now)
                 elif text.startswith("flash: FAILED") or text.startswith("flash: no "):
                     op.update(state="failed", detail=text)
                     (storage_dir() / "active.json").unlink(missing_ok=True)
                 elif text.startswith("flash: OK ") and op["state"] == "running":
-                    op.update(state="succeeded", detail=text)
+                    op.update(state="succeeded", phase="complete", detail=text, last_progress_at=now)
                     (storage_dir() / "active.json").unlink(missing_ok=True)
                 elif text.startswith("flash:"):
                     op["detail"] = text
+                    op["last_progress_at"] = now
+                    if text.startswith("flash: downloaded "):
+                        op["phase"] = "flash"
+                    else:
+                        match = re.match(r"flash: (erase|program|verify) \d+%", text)
+                        if match:
+                            op["phase"] = "finalize" if text == "flash: verify 100%" else match[1]
                 elif text.startswith("busy:") or text.startswith("job queue full"):
-                    op.update(state="unknown", detail=text)
+                    self.mark_unknown(text)
 
 
 ota_state = ProgrammerState()
@@ -188,6 +294,44 @@ class FlashRequest(StationRequest):
     confirm_target_and_stopped: bool = False
 
 
+class ResetRequest(StationRequest):
+    confirm_restart: bool = False
+
+
+def request_reset(req: ResetRequest, target: str):
+    label = RESET_LABELS[target]
+    require_station(req.device_id)
+    if not req.confirm_restart:
+        raise HTTPException(400, f"Cần xác nhận khởi động lại {label}")
+    with ota_state.lock:
+        # Manual command: one publish per click, no cooldown, acknowledgment
+        # timeout, pending-command gate, or automatic retry. Hardware reports
+        # whether it accepted the command.
+        now = time.time()
+        publish(RESET_TOPICS[target], "reset")
+        ota_state.reset = {"target": target, "state": "requested", "requested_at": now,
+                           "detail": f"Đã gửi lệnh reset {label} qua MQTT; đang chờ ESP32 xác nhận."}
+        ota_state.probe_at = 0
+        ota_state.check_requested = 0
+        ota_state.link = "unknown"
+        return dict(ota_state.reset)
+
+
+@router.post("/reset-esp32")
+def reset_programmer(req: ResetRequest, _admin: Annotated[object, Depends(require_admin)]):
+    return request_reset(req, "esp32")
+
+
+@router.post("/reset-stm32")
+def reset_stm32(req: ResetRequest, _admin: Annotated[object, Depends(require_admin)]):
+    return request_reset(req, "stm32")
+
+
+@router.post("/reset-ec600n")
+def reset_ec600n(req: ResetRequest, _admin: Annotated[object, Depends(require_admin)]):
+    return request_reset(req, "ec600n")
+
+
 @router.post("/check")
 def check_target(req: StationRequest, _admin: Annotated[object, Depends(require_admin)]):
     require_station(req.device_id)
@@ -228,9 +372,9 @@ def flash_target(req: FlashRequest, _admin: Annotated[object, Depends(require_ad
         if state["operation"] and state["operation"]["state"] in ("queued", "running", "unknown"):
             raise HTTPException(409, "Lần nạp trước chưa kết thúc; kiểm tra STM32 trước khi gửi lại")
         if not state["probe_ready"]:
-            raise HTTPException(409, "Hãy kiểm tra STM32 và nhận DEV_ID=0x423 trong vòng 60 giây trước khi nạp")
+            raise HTTPException(409, "Hãy kiểm tra STM32 và nhận DEV_ID=0x423 trước khi nạp")
         previous = ota_state.operation
-        ota_state.operation = {"state": "queued", "started_at": time.time(), "filename": metadata["filename"], "sha256": req.image_id, "detail": "Đã gửi lệnh MQTT; đang chờ ESP32 nhận và tải tệp"}
+        ota_state.operation = {"state": "queued", "phase": "queued", "started_at": time.time(), "filename": metadata["filename"], "sha256": req.image_id, "detail": "Đã gửi lệnh MQTT; đang chờ ESP32 nhận và tải tệp"}
         root = storage_dir()
         (root / "active.json").write_text(json.dumps(ota_state.operation), encoding="utf-8")
         try:

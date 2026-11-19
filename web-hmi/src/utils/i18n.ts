@@ -3,7 +3,8 @@ export type Language = "vi" | "en";
 export const translations = {
   vi: {
     // Header & Brand
-    appName: "Hệ thống tưới cây tự động",
+    appName: "PlantS",
+    appSubtitle: "Hệ thống tưới cây tự động",
     station: "Trạm",
     stationSelect: "Chọn thiết bị trạm",
     connected: "Đã kết nối",
@@ -91,7 +92,8 @@ export const translations = {
   },
   en: {
     // Header & Brand
-    appName: "Smart Irrigation System",
+    appName: "PlantS",
+    appSubtitle: "Hệ thống tưới cây tự động",
     station: "Station",
     stationSelect: "Select station device",
     connected: "Connected",

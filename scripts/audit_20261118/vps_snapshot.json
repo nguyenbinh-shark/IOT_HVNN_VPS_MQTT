@@ -1,0 +1,115 @@
+{
+  "checked_at": "2026-11-18T05:53:51.111943+00:00",
+  "source_hashes": {
+    "api.py": "f30673f14a19badffd71f9d9434fa239b047a02f83c7a792177899dd40e2c113",
+    "db.py": "51424628d05ab37dce8490c4f664b7e1b5bac0243b5d32d875d6d8509210adff",
+    "mqtt.py": "516ac195f7ef8252495d905ecbfb75647fe1d393c1c79c64ebb806bfccfc0b67",
+    "main.py": "1583be62cb82fc0de70e7a568ebcefd5b0a2e901d8dab963b97194841d563023",
+    "auth.py": "22edde605d26c61defb5b0da0f5f2678e9597f35bc07c9dd64494ed87c0adf14",
+    "firmware_ota.py": "c00a28c2acaab939fd8d1c4ab6cd3494be51502d42fc92c8cc1e898129672310"
+  },
+  "device": {
+    "status": "online",
+    "last_seen_at": "2026-11-18 05:53:47.138749",
+    "last_seq": 136161
+  },
+  "config": {
+    "scheduleHour": [
+      6,
+      17
+    ],
+    "scheduleMinute": [
+      0,
+      0
+    ],
+    "row1Mode": "duration",
+    "row1DurationSec": 5,
+    "autoSliceSeconds": null,
+    "targetL": [
+      22,
+      2,
+      2
+    ],
+    "maxSeconds": [
+      900,
+      900,
+      900
+    ],
+    "potDripRateLph": {
+      "A-1": 2,
+      "A-2": 2,
+      "A-3": 2,
+      "A-4": 2,
+      "B-1": 2,
+      "B-2": 2,
+      "B-3": 2,
+      "B-4": 2,
+      "C-1": 2,
+      "C-2": 2,
+      "C-3": 2,
+      "C-4": 2
+    },
+    "low": [
+      30,
+      30
+    ],
+    "high": [
+      70,
+      70
+    ],
+    "soakSeconds": [
+      1800,
+      1800
+    ]
+  },
+  "config_wire_bytes": 574,
+  "latest": {
+    "id": "172352",
+    "seq": "44031",
+    "received_at": "2026-11-18 05:53:47.138749",
+    "recorded_at": "2026-11-18T12:53:37+07:00",
+    "pump_on": "0",
+    "control_mode": "manual",
+    "soil_json": "[75.3, 83.1, 93.3, 64.6]",
+    "rows_json": "[{\"id\": 1, \"valve\": false, \"daily_l\": 0.0, \"flow_lpm\": 0.0, \"mode\": \"idle\", \"raw_daily_l\": 56.12}, {\"id\": 2, \"valve\": false, \"daily_l\": 0.0, \"flow_lpm\": 0.0, \"mode\": \"idle\", \"raw_daily_l\": 55.34}, {\"id\": 3, \"valve\": false, \"daily_l\": 0.0, \"flow_lpm\": 0.0, \"mode\": \"idle\", \"raw_daily_l\": 39.45}]"
+  },
+  "raw_log_table_exists": true,
+  "telemetry_sql": "CREATE TABLE telemetry_logs (\n\tid INTEGER NOT NULL, \n\tdevice_id VARCHAR(64) NOT NULL, \n\tseq INTEGER NOT NULL, \n\trecorded_at VARCHAR(64) NOT NULL, \n\treceived_at DATETIME, \n\tsoil_json TEXT NOT NULL, \n\ttemperature_c FLOAT, \n\trh_pct FLOAT, \n\tvpd_kpa FLOAT, \n\trows_json TEXT NOT NULL, \n\ttank_ok INTEGER NOT NULL, \n\tpump_on INTEGER NOT NULL, \n\tcontrol_mode VARCHAR(16), \n\trssi_dbm INTEGER, \n\trtc_time VARCHAR(32), \n\tsource VARCHAR(32) NOT NULL, \n\tcf_synced BOOLEAN NOT NULL, \n\tPRIMARY KEY (id), \n\tFOREIGN KEY(device_id) REFERENCES devices (id) ON DELETE CASCADE\n)",
+  "health": {
+    "status": "healthy",
+    "database": "connected",
+    "mqtt_configured": true,
+    "mqtt_connected": true
+  },
+  "ota_keys": [
+    "device_id",
+    "configured",
+    "target",
+    "last_seen",
+    "stm32_link",
+    "detail",
+    "probe_ready",
+    "operation",
+    "logs",
+    "mqtt_connected"
+  ],
+  "ota": {
+    "mqtt_connected": true,
+    "probe_ready": false,
+    "last_seen": 1794977237.2631283,
+    "stm32_link": "unknown"
+  },
+  "operation": {
+    "id": null,
+    "state": "unknown",
+    "phase": null,
+    "started_at": 1794976345.2169154,
+    "updated_at": null,
+    "finished_at": null,
+    "sha256": "ee3f2390c999e81c2e1616c56fe46e63bb2c26e54639287664393745edff8722",
+    "size": null
+  },
+  "esp_new_marker_seen": false,
+  "firmware": {},
+  "devices/stm32_hvnn_test_01/mqtt-messages?limit=1_error": 404
+}

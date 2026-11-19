@@ -63,6 +63,7 @@ import {
   searchWeatherLocations,
 } from "./utils/weather";
 import OverviewTab from "./components/OverviewTab";
+import MobileNavigation from "./components/MobileNavigation";
 import LogsTab from "./components/LogsTab";
 import ConfigTab from "./components/ConfigTab";
 import FirmwarePanel from "./components/FirmwarePanel";
@@ -74,6 +75,8 @@ import { WeatherGlyph } from "./components/WeatherForecastCard";
 
 const IS_VPS_HOSTED = typeof __VPS_HOSTED__ !== "undefined" && __VPS_HOSTED__;
 const GuideTab = lazy(() => import("./components/GuideTab"));
+// Ẩn các nút đặt lại (reset) lượng nước tích lũy trên UI để tránh bấm nhầm.
+const SHOW_WATER_RESET_BUTTONS = false;
 
 const STORAGE_KEYS = {
   mode: "TOMATO_UI_MODE",
@@ -148,7 +151,20 @@ export default function App() {
     },
   ]);
 
-  const [config, setConfig] = useState<SystemConfig>(DEFAULT_CONFIG);
+  const [config, setConfigState] = useState<SystemConfig>(DEFAULT_CONFIG);
+  const configDirtyRef = useRef(false);
+  const configVersionRef = useRef(0);
+  const configSavingRef = useRef(false);
+  const setConfig = useCallback<React.Dispatch<React.SetStateAction<SystemConfig>>>((next) => {
+    configDirtyRef.current = true;
+    configVersionRef.current += 1;
+    setConfigState(next);
+  }, []);
+  useEffect(() => {
+    configDirtyRef.current = false;
+    configVersionRef.current += 1;
+    setConfigState(DEFAULT_CONFIG);
+  }, [deviceId, mode, apiUrl]);
   const [confirmControl, setConfirmControl] = useState<boolean>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.confirmControl);
     return saved === null ? true : saved === "true";
@@ -379,6 +395,7 @@ export default function App() {
   // Tải dữ liệu REST từ Backend khi ở chế độ Live
   const refreshLive = useCallback(async () => {
     if (mode !== "live") return;
+    const configVersion = configVersionRef.current;
     try {
       const [devRes, latRes, hisRes, evtRes, alertRes, cmdRes, cfgRes, mqttRes, histRes] = await Promise.all([
         api.getDevices().catch(() => null),
@@ -422,7 +439,9 @@ export default function App() {
       if (alertRes) setLiveAlerts(alertRes);
       if (cmdRes) setLiveCommands(cmdRes);
       if (histRes) setLiveUserHistory(histRes);
-      if (cfgRes) setConfig((prev) => ({ ...DEFAULT_CONFIG, ...prev, ...cfgRes }));
+      if (cfgRes && !configDirtyRef.current && !configSavingRef.current && configVersion === configVersionRef.current) {
+        setConfigState((prev) => ({ ...DEFAULT_CONFIG, ...prev, ...cfgRes }));
+      }
       setErrorMsg("");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Không kết nối được tới Backend");
@@ -993,15 +1012,51 @@ export default function App() {
       return;
     }
     setBusy(true);
+    const configVersion = configVersionRef.current;
+    configSavingRef.current = true;
     try {
       const result = await api.saveConfig(deviceId, config);
+      if (configVersion === configVersionRef.current) configDirtyRef.current = false;
+      configVersionRef.current += 1;
       setNotice(result.mqtt_published
-        ? "Đã lưu cấu hình trên máy chủ và gửi qua MQTT. Cần kiểm tra thiết bị đã nhận và áp dụng lịch mới."
+        ? "Đã lưu cấu hình trên máy chủ và gửi qua MQTT. Cần kiểm tra thiết bị đã nhận và áp dụng thông số mới."
         : "Đã lưu cấu hình trên máy chủ; chưa gửi được MQTT xuống thiết bị. Hãy kiểm tra kết nối và gửi lại.");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Lưu thông số thất bại");
     } finally {
+      configSavingRef.current = false;
       setBusy(false);
+    }
+  };
+
+  const handleUpdatePotRate = async (potCode: string, rateLph: number): Promise<void> => {
+    if (!canConfigStm32) throw new Error("Cần quyền Admin để lưu lưu lượng từng vòi.");
+    if (!Number.isFinite(rateLph) || rateLph < 0.1 || rateLph > 20) {
+      throw new Error("Nhập lưu lượng từ 0.1 đến 20 L/h.");
+    }
+    if (mode === "demo") {
+      setConfig((prev) => ({ ...prev, potDripRateLph: { ...prev.potDripRateLph, [potCode]: rateLph } }));
+      setNotice(`[Demo] Đã đổi lưu lượng vòi ${potCode}: ${rateLph} L/h.`);
+      return;
+    }
+    configSavingRef.current = true;
+    configVersionRef.current += 1;
+    try {
+      // Read the saved configuration so this shortcut only changes the selected nozzle.
+      const saved = await api.getConfig(deviceId);
+      if (!saved) throw new Error("Chưa đọc được cấu hình đã lưu. Hãy tải lại và thử lại.");
+      const nextConfig = {
+        ...DEFAULT_CONFIG, ...saved,
+        potDripRateLph: { ...DEFAULT_CONFIG.potDripRateLph, ...saved.potDripRateLph, [potCode]: rateLph },
+      };
+      const result = await api.saveConfig(deviceId, nextConfig);
+      setConfigState((prev) => ({ ...prev, potDripRateLph: { ...prev.potDripRateLph, [potCode]: rateLph } }));
+      configVersionRef.current += 1;
+      setNotice(result.mqtt_published
+        ? `Đã lưu vòi ${potCode}: ${rateLph} L/h trên máy chủ và gửi MQTT; chưa xác nhận STM32 đã áp dụng.`
+        : `Đã lưu vòi ${potCode}: ${rateLph} L/h trên máy chủ; chưa gửi được MQTT. Hãy vào Cài đặt và gửi lại.`);
+    } finally {
+      configSavingRef.current = false;
     }
   };
 
@@ -1076,17 +1131,18 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-[#f5f7f4] dark:bg-slate-950 text-slate-800 dark:text-slate-100 transition-colors">
       {/* Sidebar trái */}
-      <aside className="w-full md:w-60 bg-[#132a22] text-emerald-50 flex flex-col shrink-0">
-        <div className="px-5 py-4 flex items-center gap-3 border-b border-emerald-900/70">
+      <aside className="hidden md:flex md:sticky md:top-0 md:h-screen md:overflow-y-auto overscroll-contain w-full md:w-60 bg-[#132a22] text-emerald-50 flex-col shrink-0">
+        <div className="px-5 py-4 flex items-center gap-3 border-b border-emerald-900/70 shrink-0">
           <div className="w-9 h-9 rounded-xl bg-emerald-400/20 border border-emerald-400/30 flex items-center justify-center text-emerald-300 shrink-0">
             <Sprout className="w-5 h-5" />
           </div>
           <div>
-            <div className="text-sm font-extrabold tracking-tight text-white leading-snug">{t("appName")}</div>
+            <div className="text-xl font-extrabold tracking-tight text-white leading-snug">{t("appName")}</div>
+            <div className="mt-0.5 text-xs font-medium leading-snug text-emerald-100/75">{t("appSubtitle")}</div>
           </div>
         </div>
 
-        <nav className="p-3 flex md:flex-col gap-1.5 overflow-x-auto">
+        <nav className="p-3 flex md:flex-col gap-1.5 overflow-x-auto md:overflow-visible shrink-0">
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -1109,7 +1165,7 @@ export default function App() {
         </nav>
 
         {/* Chuyển chế độ Live / Demo trong Sidebar (đưa ra khỏi thanh công cụ chính) */}
-        <div className="p-3 mx-3 my-1 rounded-xl bg-emerald-950/70 border border-emerald-800/60">
+        <div className="p-3 mx-3 my-1 rounded-xl bg-emerald-950/70 border border-emerald-800/60 shrink-0">
           <div className="text-[10px] font-bold text-emerald-300/80 uppercase tracking-wider mb-1.5 flex items-center justify-between">
             <span>{mode === "live" ? t("modeLive") : t("modeDemo")}</span>
             <span
@@ -1141,7 +1197,7 @@ export default function App() {
         </div>
 
         {/* Ô tóm tắt Thời gian & Thời tiết khu vực luôn thấy trên Sidebar (Desktop) */}
-        <div className="hidden md:block px-3 pb-3 mt-1">
+        <div className="hidden md:block px-3 pb-3 mt-1 shrink-0">
           <button
             type="button"
             onClick={scrollToWeatherCard}
@@ -1188,7 +1244,7 @@ export default function App() {
           </button>
         </div>
 
-        <div className="hidden md:block mt-auto p-4 border-t border-emerald-900/70 text-[11px] text-emerald-200/75 space-y-1.5">
+        <div className="hidden md:block mt-auto p-4 border-t border-emerald-900/70 text-[11px] text-emerald-200/75 space-y-1.5 shrink-0">
           <div className="flex items-center justify-between">
             <span>{t("powerSupply")}</span>
             <span className="font-semibold text-white">220V → 12V / 5V</span>
@@ -1206,8 +1262,20 @@ export default function App() {
 
       {/* Nội dung chính */}
       <div className="flex-1 min-w-0 flex flex-col">
+        <MobileNavigation
+          navItems={navItems} tab={tab} onTab={setTab}
+          mode={mode} onMode={setMode} devices={devices} deviceId={deviceId}
+          onDevice={(id) => { userPickedDeviceRef.current = true; setDeviceId(id); }}
+          status={deviceStatus} signal={activeSample?.rssi_dbm}
+          account={mode === "live" ? auth?.username : undefined}
+          onAccount={() => setConnectModalOpen(true)} onLogout={handleLogout}
+          onEstop={handleEstopPrompt} canStop={canControl} busy={busy}
+          alertCount={activeAlerts.length} onRefresh={refreshLive}
+          onSummary={() => setSummaryOpen(true)} onWeather={scrollToWeatherCard}
+          theme={theme} onTheme={toggleTheme} lang={lang} onLanguage={toggleLang}
+        />
         {/* Header / Toolbar gọn gàng, chia 2 nhóm rõ ràng */}
-        <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 transition-colors">
+        <header className="hidden md:flex md:sticky md:top-0 md:z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-2.5 flex-wrap items-center justify-between gap-3 shadow-xs transition-colors">
           {/* Nhóm trái: Thiết bị trạm & Trạng thái kết nối */}
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Chọn thiết bị trạm */}
@@ -1438,7 +1506,7 @@ export default function App() {
           </div>
         )}
 
-        <main ref={mainContentRef} className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-4">
+        <main ref={mainContentRef} className="hmi-main flex-1 p-3 sm:p-6 max-w-7xl w-full mx-auto space-y-4">
           {tab === "overview" && (
             <OverviewTab
               mode={mode}
@@ -1458,7 +1526,7 @@ export default function App() {
               onUseGpsWeather={handleUseGpsWeather}
               onSyncRtc={() => executeCommand("sync_rtc")}
               onRowAction={handleRowPrompt}
-              onResetWater={handleResetWaterPrompt}
+              onResetWater={SHOW_WATER_RESET_BUTTONS ? handleResetWaterPrompt : undefined}
               onTogglePump={handleTogglePump}
               onChangeControlMode={handleChangeControlMode}
               onSelectSensor={setSelectedSensor}
@@ -1683,13 +1751,7 @@ export default function App() {
         onClose={() => setSelectedSensor(null)}
         onOpenChart={handleOpenChart}
         onOpenConfig={!isGuest ? () => setTab("config") : undefined}
-        onUpdatePotRate={(potCode, rateLph) => {
-          setConfig((prev) => {
-            const nextRates = { ...(prev.potDripRateLph ?? DEFAULT_CONFIG.potDripRateLph), [potCode]: rateLph };
-            return { ...prev, potDripRateLph: nextRates };
-          });
-          setNotice(`Đã cập nhật lưu lượng đầu giọt Chậu ${potCode}: ${rateLph} L/h.`);
-        }}
+        onUpdatePotRate={canConfigStm32 ? handleUpdatePotRate : undefined}
       />
 
       <DetailedChartModal

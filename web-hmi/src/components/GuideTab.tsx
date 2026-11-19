@@ -78,7 +78,7 @@ export default function GuideTab() {
         </div>
       ) : (
         <div className="grid items-start gap-5 xl:grid-cols-[220px_minmax(0,1fr)]">
-          <nav aria-label={ui("Mục lục hướng dẫn", "Guide contents")} className="rounded-2xl border border-slate-200 bg-white p-4 xl:sticky xl:top-4">
+          <nav aria-label={ui("Mục lục hướng dẫn", "Guide contents")} className="rounded-2xl border border-slate-200 bg-white p-4 xl:sticky xl:top-20">
             <p className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">{ui("Trong hướng dẫn này", "In this guide")}</p>
             <div className="grid gap-1 sm:grid-cols-2 xl:grid-cols-1">
               {sections.map((section) => <button key={section.id} type="button" onClick={() => jumpTo(section.id)}
