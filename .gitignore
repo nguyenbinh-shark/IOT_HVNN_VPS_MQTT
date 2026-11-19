@@ -23,9 +23,10 @@ web-hmi/node_modules/
 web-hmi/dist/
 node_modules/
 
-# PlatformIO Firmware
+# Firmware (PlatformIO & STM32 CMake build)
 firmware/.pio/
 .pio/
+firmware_stm32/build/
 
 # Exported Docker archives
 *.tar
@@ -53,6 +54,5 @@ Thumbs.db
 .ruff_cache/
 .cache/
 
-# Office temporary lock files & local backup folders
+# Office temporary lock files
 ~$*
-firmware_stm32_068e973b/
