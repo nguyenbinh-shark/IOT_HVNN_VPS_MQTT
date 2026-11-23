@@ -596,7 +596,8 @@ static void wifiBegin() {
   Serial.printf("[WiFi] connecting to \"%s\" ...\n", g_cfg.wifiSsid);
   g_wifiConnecting = true;
   g_lastWifiAttempt = millis();
-  if (WiFi.begin(g_cfg.wifiSsid, g_cfg.wifiPass) == WL_CONNECT_FAILED) {
+  const char* pass = (g_cfg.wifiPass[0] != '\0') ? g_cfg.wifiPass : nullptr;
+  if (WiFi.begin(g_cfg.wifiSsid, pass) == WL_CONNECT_FAILED) {
     g_wifiConnecting = false;
     g_wifiNextAttempt = millis() + max<uint32_t>(g_cfg.wifiRetryMs, 3000UL);
   }

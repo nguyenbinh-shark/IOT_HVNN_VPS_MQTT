@@ -13,6 +13,6 @@ C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/
 C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_mqtt.c:339:14:ec600n_mqtt_client_disc	64	static
 C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_mqtt.c:354:6:ec600n_mqtt_is_connected	0	static
 C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_mqtt.c:362:14:ec600n_mqtt_client_pub	240	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_mqtt.c:469:14:ec600n_mqtt_client_sub	192	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_mqtt.c:515:6:ec600n_mqtt_set_recv_cb	0	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_mqtt.c:520:6:ec600n_mqtt_set_status_cb	0	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_mqtt.c:477:14:ec600n_mqtt_client_sub	192	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_mqtt.c:523:6:ec600n_mqtt_set_recv_cb	0	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_mqtt.c:528:6:ec600n_mqtt_set_status_cb	0	static

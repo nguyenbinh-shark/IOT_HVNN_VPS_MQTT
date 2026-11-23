@@ -17,8 +17,6 @@ static bool     s_last_alert_pin = false;
 static bool     s_esp32_reset_active = false;
 static uint32_t s_esp32_reset_until_ms = 0;
 
-static bool     s_ec600n_reset_active = false;
-static uint32_t s_ec600n_reset_until_ms = 0;
 static uint32_t s_ec600n_reset_count = 0;
 static bool     s_ec600n_reinit_pending = false;
 
@@ -56,14 +54,10 @@ void esp32_link_trigger_esp32_reset(void)
 
 void esp32_link_trigger_ec600n_reset(void)
 {
-  if (s_ec600n_reset_active) {
-    return;
-  }
   EC600N_ClearResetAlert();
-  HAL_GPIO_WritePin(EC600N_RESET_GPIO_Port, EC600N_RESET_Pin, EC600N_ACTIVE_STATE);
-  s_ec600n_reset_active = true;
-  s_ec600n_reset_until_ms = HAL_GetTick() + EC600N_RESET_PULSE_MS;
+  (void)EC600N_SoftReset();
   s_ec600n_reset_count++;
+  s_ec600n_reinit_pending = true;
 }
 
 bool esp32_link_consume_ec600n_reset(void)
@@ -85,24 +79,17 @@ void esp32_link_process(uint32_t now_ms)
                       need_alert ? GPIO_PIN_SET : GPIO_PIN_RESET);
   }
 
-  /* 2. Complete non-blocking reset pulses */
+  /* 2. Complete non-blocking ESP32 reset pulse */
   if (s_esp32_reset_active && (int32_t)(now_ms - s_esp32_reset_until_ms) >= 0) {
     HAL_GPIO_WritePin(ESP32_RESET_GPIO_Port, ESP32_RESET_Pin, GPIO_PIN_SET);
     s_esp32_reset_active = false;
     ec600n_log("[ESP32_LINK] PA6 reset pulse done\r\n");
   }
 
-  if (s_ec600n_reset_active && (int32_t)(now_ms - s_ec600n_reset_until_ms) >= 0) {
-    HAL_GPIO_WritePin(EC600N_RESET_GPIO_Port, EC600N_RESET_Pin, EC600N_IDLE_STATE);
-    s_ec600n_reset_active = false;
-    s_ec600n_reinit_pending = true;
-    ec600n_log("[ESP32_LINK] PA8 EC600N reset pulse done -> re-init modem\r\n");
-  }
-
-  /* 3. Handle HIGH pulse command from ESP32 on PA5 -> reset EC600N on PA8 */
+  /* 3. Handle HIGH pulse command from ESP32 on PA5 -> reset EC600N via AT+CFUN=1,1 */
   if (s_ec600n_cmd_pending) {
     s_ec600n_cmd_pending = false;
-    ec600n_log("[ESP32_LINK] PA5 HIGH from ESP32 -> resetting EC600N (PA8)\r\n");
+    ec600n_log("[ESP32_LINK] PA5 HIGH from ESP32 -> resetting EC600N via AT+CFUN=1,1\r\n");
     esp32_link_trigger_ec600n_reset();
   }
 }

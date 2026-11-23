@@ -10,16 +10,13 @@ extern "C" {
 
 /* Control pin timings:
  *  - PA4 (PING_ESP32)   -> ESP32 GPIO25: HIGH = EC600N needs reset, LOW = normal
- *  - PA5 (ESP32_STATUS) <- ESP32 GPIO26: single HIGH pulse = command to reset EC600N
+ *  - PA5 (ESP32_STATUS) <- ESP32 GPIO26: single HIGH pulse = command to reset EC600N via AT+CFUN=1,1
  *  - PA6 (ESP32_RESET)  -> ESP32 EN (open-drain, idle HIGH)
- *  - PA8 (EC600N_RESET) -> EC600N RESET_N via 3.3V->1.8V level-shifter
+ *  - PA8 (EC600N_RESET) -> Kept idle HIGH (EC600N reset uses AT+CFUN=1,1 over USART1)
  */
 #define ESP32_CMD_COOLDOWN_MS         1000U   /* Min gap between PA5 reset triggers */
 #define ESP32_RESET_PULSE_MS          80U     /* PA6 open-drain LOW pulse to ESP32 EN */
-#define EC600N_RESET_PULSE_MS         250U    /* PA8 pulse width to EC600N via shifter */
 
-/* 1 = Non-inverting 3.3V->1.8V buffer driving active-LOW EC600N RESET_N (idle HIGH).
- * 0 = Inverting transistor/buffer driving EC600N RESET_N (idle LOW). */
 #define EC600N_RESET_ACTIVE_LOW       1
 
 void     esp32_link_init(void);

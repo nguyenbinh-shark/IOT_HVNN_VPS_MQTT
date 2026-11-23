@@ -1,7 +1,7 @@
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:25:6:esp32_link_init	40	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:47:6:esp32_link_trigger_esp32_reset	8	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:57:6:esp32_link_trigger_ec600n_reset	8	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:69:6:esp32_link_consume_ec600n_reset	0	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:78:6:esp32_link_process	8	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:110:10:esp32_link_get_ec600n_reset_count	0	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:112:6:HAL_GPIO_EXTI_Callback	8	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:23:6:esp32_link_init	40	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:45:6:esp32_link_trigger_esp32_reset	8	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:55:6:esp32_link_trigger_ec600n_reset	8	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:63:6:esp32_link_consume_ec600n_reset	0	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:72:6:esp32_link_process	8	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:97:10:esp32_link_get_ec600n_reset_count	0	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Core/Src/esp32_link.c:99:6:HAL_GPIO_EXTI_Callback	8	static

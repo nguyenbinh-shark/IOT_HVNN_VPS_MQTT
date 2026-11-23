@@ -7,10 +7,10 @@
 
 // ---- WiFi (STA mode only, existing network) --------------------------------
 #ifndef WIFI_SSID
-#define WIFI_SSID                 "TueMinh"
+#define WIFI_SSID                 "VNUA-WIFI"
 #endif
 #ifndef WIFI_PASSWORD
-#define WIFI_PASSWORD             "minhtueee"
+#define WIFI_PASSWORD             ""
 #endif
 #define WIFI_RETRY_INTERVAL_MS    3000    // base retry interval when WiFi disconnected
 #define WIFI_CONNECT_TIMEOUT_MS   15000   // safety timeout for DHCP + AP_STA channel switch
@@ -25,8 +25,8 @@
 #define ESP32_MQTT_BROKER_PORT    8883    /* Secure MQTTS port */
 #define ESP32_DEVICE_ID           "esp32_hvnn_test_01"
 #define ESP32_MQTT_CLIENT_ID      "esp32_" ESP32_DEVICE_ID
-#define ESP32_MQTT_USERNAME       "esp32"
-#define EC600N_MQTT_PASSWORD      "1234"
+#define ESP32_MQTT_USERNAME       "ESP32"
+#define EC600N_MQTT_PASSWORD      "esp32"
 #define EC600N_MQTT_KEEPALIVE_SEC 60      /* Keepalive interval 60s */
 #define EC600N_MQTT_VERSION       4       /* 4 = MQTT 3.1.1 */
 #define EC600N_MQTT_SSL_ENABLE    1       /* 1 = Enable SSL for MQTT client */

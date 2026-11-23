@@ -106,7 +106,9 @@ ec600n_err_t ec600n_uart_send(const uint8_t *data, uint16_t len, uint32_t timeou
     uint32_t start = HAL_GetTick();
     while (!g_ec600n_uart_ctx.tx_complete) {
         if (HAL_GetTick() - start >= timeout_ms) {
-            return EC600N_ERR_TIMEOUT;
+            HAL_UART_AbortTransmit(g_ec600n_uart_ctx.huart);
+            g_ec600n_uart_ctx.tx_complete = true;
+            break;
         }
     }
 
@@ -117,6 +119,7 @@ ec600n_err_t ec600n_uart_send(const uint8_t *data, uint16_t len, uint32_t timeou
                                                      g_ec600n_uart_ctx.dma_tx_buf,
                                                      len);
     if (status != HAL_OK) {
+        HAL_UART_AbortTransmit(g_ec600n_uart_ctx.huart);
         g_ec600n_uart_ctx.tx_complete = true;
         return EC600N_ERR_BUSY;
     }
@@ -125,6 +128,8 @@ ec600n_err_t ec600n_uart_send(const uint8_t *data, uint16_t len, uint32_t timeou
     start = HAL_GetTick();
     while (!g_ec600n_uart_ctx.tx_complete) {
         if (HAL_GetTick() - start >= timeout_ms) {
+            HAL_UART_AbortTransmit(g_ec600n_uart_ctx.huart);
+            g_ec600n_uart_ctx.tx_complete = true;
             return EC600N_ERR_TIMEOUT;
         }
     }
@@ -182,9 +187,15 @@ void ec600n_uart_error_cb(UART_HandleTypeDef *huart)
     __HAL_UART_CLEAR_FEFLAG(huart);
     __HAL_UART_CLEAR_PEFLAG(huart);
 
-    /* Re-arm reception safely */
-    HAL_UARTEx_ReceiveToIdle_DMA(huart,
-                                g_ec600n_uart_ctx.dma_rx_buf,
-                                EC600N_DMA_RX_BUFFER_SIZE);
+    /* Abort stale RX DMA state before re-arming so HAL_UARTEx_ReceiveToIdle_DMA never stalls with HAL_BUSY */
+    HAL_UART_AbortReceive(huart);
     g_ec600n_uart_ctx.dma_rx_last_pos = 0;
+    if (HAL_UARTEx_ReceiveToIdle_DMA(huart,
+                                     g_ec600n_uart_ctx.dma_rx_buf,
+                                     EC600N_DMA_RX_BUFFER_SIZE) != HAL_OK) {
+        HAL_UART_DMAStop(huart);
+        HAL_UARTEx_ReceiveToIdle_DMA(huart,
+                                     g_ec600n_uart_ctx.dma_rx_buf,
+                                     EC600N_DMA_RX_BUFFER_SIZE);
+    }
 }

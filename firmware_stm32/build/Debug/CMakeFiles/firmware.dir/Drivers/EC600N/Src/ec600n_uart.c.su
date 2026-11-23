@@ -5,6 +5,6 @@ C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/
 C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_uart.c:56:21:ec600n_uart_get_handle	0	static
 C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_uart.c:64:14:ec600n_uart_init	16	static
 C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_uart.c:95:14:ec600n_uart_send	24	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_uart.c:138:6:ec600n_uart_rx_event_cb	16	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_uart.c:168:6:ec600n_uart_tx_cplt_cb	0	static
-C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_uart.c:175:6:ec600n_uart_error_cb	24	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_uart.c:143:6:ec600n_uart_rx_event_cb	16	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_uart.c:173:6:ec600n_uart_tx_cplt_cb	0	static
+C:/Users/nguye/OneDrive/Desktop/IOT_HVNN_VPS_MQTT/firmware_stm32/Drivers/EC600N/Src/ec600n_uart.c:180:6:ec600n_uart_error_cb	24	static

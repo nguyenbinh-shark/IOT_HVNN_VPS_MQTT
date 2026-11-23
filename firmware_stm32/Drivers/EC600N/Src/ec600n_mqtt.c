@@ -460,6 +460,14 @@ ec600n_err_t ec600n_mqtt_client_pub(uint8_t client_idx,
         s_consec_pub_failures = 0;
         return EC600N_OK;
     }
+
+    if (++s_consec_pub_failures >= 3) {
+        s_consec_pub_failures = 0;
+        g_ec600n_mqtt.is_connected = false;
+        if (g_ec600n_mqtt.status_cb) {
+            g_ec600n_mqtt.status_cb(false);
+        }
+    }
     return EC600N_ERR_MQTT;
 }
 

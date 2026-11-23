@@ -18,6 +18,11 @@ static uint32_t s_state_timer = 0;
 static uint32_t s_last_csq_tick = 0;
 static uint8_t  s_at_retry_count = 0;
 static bool     s_need_reset_alert = false;
+static uint8_t  s_pdp_fail_count = 0;
+static uint8_t  s_reconnect_fail_cycles = 0;
+static uint8_t  s_error_cycles = 0;
+static uint8_t  s_ready_csq_fails = 0;
+static uint32_t s_last_auto_soft_reset_tick = 0;
 
 /* -------------------------------------------------------------------------- */
 /* State Names for Debug Logging                                              */
@@ -59,6 +64,14 @@ static void transition_to_state(ec600n_state_t new_state)
                EC600N_GetStateName(new_state));
     g_ec600n_dev.state = new_state;
     s_state_timer = HAL_GetTick();
+}
+
+static void close_mqtt_socket_clean(void)
+{
+    ec600n_parser_send_cmd("AT+QMTDISC=1", "OK", NULL, 0, 1000);
+    ec600n_parser_send_cmd("AT+QMTCLOSE=1", "OK", NULL, 0, 1000);
+    g_ec600n_mqtt.is_connected = false;
+    g_ec600n_mqtt.is_opened    = false;
 }
 
 static void on_mqtt_connection_status(bool connected)
@@ -226,25 +239,43 @@ static bool query_attach_status(void)
     return false;
 }
 
+static bool is_valid_ipv4_str(const char *ip)
+{
+    if (ip == NULL || strlen(ip) < 7) return false;
+    if (strcmp(ip, "0.0.0.0") == 0) return false;
+    uint8_t dots = 0;
+    for (const char *p = ip; *p; p++) {
+        if (*p == '.') dots++;
+        else if (*p < '0' || *p > '9') return false;
+    }
+    return (dots == 3);
+}
+
 /* -------------------------------------------------------------------------- */
 /* IP Query (Step 9 & QIACT?/CGPADDR)                                         */
 /* -------------------------------------------------------------------------- */
 static bool query_pdp_ip(void)
 {
     char resp[128];
+    g_ec600n_dev.net_info.ip_address[0] = '\0';
+
     /* 1. Try AT+QIACT? */
     if (ec600n_parser_send_cmd("AT+QIACT?", "OK", resp, sizeof(resp), EC600N_CMD_TIMEOUT_MS) == EC600N_OK) {
         char *q1 = strchr(resp, '\"');
         if (q1) {
             char *q2 = strchr(q1 + 1, '\"');
             if (q2) {
-                size_t len = q2 - (q1 + 1);
+                size_t len = (size_t)(q2 - (q1 + 1));
                 if (len >= sizeof(g_ec600n_dev.net_info.ip_address)) {
                     len = sizeof(g_ec600n_dev.net_info.ip_address) - 1;
                 }
-                strncpy(g_ec600n_dev.net_info.ip_address, q1 + 1, len);
-                g_ec600n_dev.net_info.ip_address[len] = '\0';
-                return true;
+                char tmp[20] = {0};
+                memcpy(tmp, q1 + 1, len);
+                tmp[len] = '\0';
+                if (is_valid_ipv4_str(tmp)) {
+                    strcpy(g_ec600n_dev.net_info.ip_address, tmp);
+                    return true;
+                }
             }
         }
     }
@@ -255,13 +286,17 @@ static bool query_pdp_ip(void)
         if (q1) {
             char *q2 = strchr(q1 + 1, '\"');
             if (q2) {
-                size_t len = q2 - (q1 + 1);
+                size_t len = (size_t)(q2 - (q1 + 1));
                 if (len >= sizeof(g_ec600n_dev.net_info.ip_address)) {
                     len = sizeof(g_ec600n_dev.net_info.ip_address) - 1;
                 }
-                strncpy(g_ec600n_dev.net_info.ip_address, q1 + 1, len);
-                g_ec600n_dev.net_info.ip_address[len] = '\0';
-                return true;
+                char tmp[20] = {0};
+                memcpy(tmp, q1 + 1, len);
+                tmp[len] = '\0';
+                if (is_valid_ipv4_str(tmp)) {
+                    strcpy(g_ec600n_dev.net_info.ip_address, tmp);
+                    return true;
+                }
             }
         }
     }
@@ -344,6 +379,10 @@ void EC600N_Init(void)
     /* 4. Start state machine at BOOT_WAIT */
     s_at_retry_count = 0;
     s_need_reset_alert = false;
+    s_pdp_fail_count = 0;
+    s_reconnect_fail_cycles = 0;
+    s_error_cycles = 0;
+    s_ready_csq_fails = 0;
     transition_to_state(EC600N_STATE_BOOT_WAIT);
 }
 
@@ -409,11 +448,14 @@ void EC600N_Process(void)
                     g_ec600n_dev.sim_status = EC600N_SIM_READY;
                     ec600n_log("[EC600N] SIM Card: READY\r\n");
                     transition_to_state(EC600N_STATE_CHECK_SIGNAL);
-                } else {
-                    g_ec600n_dev.sim_status = EC600N_SIM_ERROR;
-                    ec600n_log("[EC600N] SIM Card Not Ready: %s\r\n", resp);
-                    HAL_Delay(1000);
+                    break;
                 }
+                g_ec600n_dev.sim_status = EC600N_SIM_ERROR;
+                ec600n_log("[EC600N] SIM Card Not Ready: %s\r\n", resp);
+            }
+            if (HAL_GetTick() - s_state_timer >= 15000U) {
+                ec600n_log("[EC600N] SIM check timeout!\r\n");
+                transition_to_state(EC600N_STATE_ERROR);
             } else {
                 HAL_Delay(1000);
             }
@@ -424,6 +466,9 @@ void EC600N_Process(void)
         case EC600N_STATE_CHECK_SIGNAL:
             if (query_signal_quality()) {
                 transition_to_state(EC600N_STATE_WAIT_NETWORK);
+            } else if (HAL_GetTick() - s_state_timer >= 10000U) {
+                ec600n_log("[EC600N] Signal check timeout!\r\n");
+                transition_to_state(EC600N_STATE_ERROR);
             } else {
                 HAL_Delay(500);
             }
@@ -494,18 +539,38 @@ void EC600N_Process(void)
         /* Bước 8: Kích hoạt PDP bằng AT+QIACT=1 */
         case EC600N_STATE_ACTIVATE_PDP: {
             if (query_pdp_ip()) {
+                s_pdp_fail_count = 0;
                 ec600n_log("[EC600N] PDP already active (IP: %s)\r\n", g_ec600n_dev.net_info.ip_address);
                 transition_to_state(EC600N_STATE_CONFIG_TLS);
                 break;
             }
-            char cmd[32];
+            char cmd[128];
+            if (s_pdp_fail_count > 0) {
+                /* Deactivate zombie PDP context & re-apply MobiFone APN before retrying QIACT */
+                snprintf(cmd, sizeof(cmd), "AT+QIDEACT=%u", (unsigned int)EC600N_PDP_CONTEXT_ID);
+                ec600n_parser_send_cmd(cmd, "OK", NULL, 0, 5000);
+                snprintf(cmd, sizeof(cmd), "AT+QICSGP=%u,1,\"%s\",\"%s\",\"%s\",%u",
+                         (unsigned int)EC600N_PDP_CONTEXT_ID,
+                         EC600N_APN,
+                         EC600N_APN_USER,
+                         EC600N_APN_PWD,
+                         (unsigned int)EC600N_APN_AUTH);
+                ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_CMD_TIMEOUT_MS);
+            }
             snprintf(cmd, sizeof(cmd), "AT+QIACT=%u", (unsigned int)EC600N_PDP_CONTEXT_ID);
             ec600n_log("[EC600N] Activating PDP context...\r\n");
             if (ec600n_parser_send_cmd(cmd, "OK", NULL, 0, EC600N_PDP_ACT_TIMEOUT_MS) == EC600N_OK || query_pdp_ip()) {
+                s_pdp_fail_count = 0;
                 transition_to_state(EC600N_STATE_CHECK_IP);
             } else {
-                ec600n_log("[EC600N] PDP activation failed\r\n");
-                transition_to_state(EC600N_STATE_DISCONNECTED);
+                s_pdp_fail_count++;
+                ec600n_log("[EC600N] PDP activation failed (attempt %u/3)\r\n", (unsigned int)s_pdp_fail_count);
+                if (s_pdp_fail_count >= 3U) {
+                    s_pdp_fail_count = 0;
+                    transition_to_state(EC600N_STATE_ERROR);
+                } else {
+                    transition_to_state(EC600N_STATE_DISCONNECTED);
+                }
             }
             break;
         }
@@ -537,8 +602,8 @@ void EC600N_Process(void)
 
         /* Bước 11: Cấu hình MQTT (Section 6 & README_FIRMWARE_MQTT.md LWT) */
         case EC600N_STATE_CONFIG_MQTT:
-            /* Ensure any leftover MQTT socket from previous run is closed */
-            ec600n_parser_send_cmd("AT+QMTCLOSE=1", NULL, NULL, 0, 1000);
+            /* Ensure any leftover/half-open MQTT socket is closed cleanly */
+            close_mqtt_socket_clean();
 
             if (ec600n_mqtt_cfg_params(EC600N_MQTT_CLIENT_IDX,
                                        EC600N_SSL_CTX_ID,
@@ -570,7 +635,7 @@ void EC600N_Process(void)
                 transition_to_state(EC600N_STATE_MQTT_CONNECT);
             } else {
                 ec600n_log("[EC600N] Failed to open MQTT broker, cleaning socket...\r\n");
-                ec600n_parser_send_cmd("AT+QMTCLOSE=1", NULL, NULL, 0, 1000);
+                close_mqtt_socket_clean();
                 transition_to_state(EC600N_STATE_DISCONNECTED);
             }
             break;
@@ -587,7 +652,8 @@ void EC600N_Process(void)
                 g_ec600n_dev.reconnect_step = 0;
                 transition_to_state(EC600N_STATE_MQTT_SUBSCRIBE);
             } else {
-                ec600n_log("[EC600N] MQTT login failed\r\n");
+                ec600n_log("[EC600N] MQTT login failed, cleaning socket...\r\n");
+                close_mqtt_socket_clean();
                 transition_to_state(EC600N_STATE_DISCONNECTED);
             }
             break;
@@ -606,6 +672,10 @@ void EC600N_Process(void)
                        EC600N_TOPIC_STATUS);
             EC600N_PublishEx(EC600N_TOPIC_STATUS, (const uint8_t *)online_payload, online_len, 1, 1);
             s_need_reset_alert = false;
+            s_pdp_fail_count = 0;
+            s_reconnect_fail_cycles = 0;
+            s_error_cycles = 0;
+            s_ready_csq_fails = 0;
             transition_to_state(EC600N_STATE_READY);
             ec600n_log("==============================================\r\n");
             ec600n_log("   EC600N MQTT SYSTEM IS READY FOR TRAFFIC   \r\n");
@@ -619,18 +689,33 @@ void EC600N_Process(void)
             if (HAL_GetTick() - s_last_csq_tick >= 30000) {
                 if (!g_ec600n_mqtt.pub_pending && !g_ec600n_parser.waiting_response) {
                     s_last_csq_tick = HAL_GetTick();
-                    query_signal_quality();
+                    if (query_signal_quality()) {
+                        s_ready_csq_fails = 0;
+                    } else if (++s_ready_csq_fails >= 3U) {
+                        s_ready_csq_fails = 0;
+                        ec600n_log("[EC600N] Modem unresponsive in READY -> reconnecting...\r\n");
+                        transition_to_state(EC600N_STATE_DISCONNECTED);
+                    }
                 }
             }
             break;
 
-        /* Reconnect Flow with Progressive Backoff (2s, 5s, 10s, 30s -> repeat 30s) */
+        /* Reconnect Flow with Progressive Backoff (2s, 5s, 10s, 30s -> auto soft-reset after 6 cycles) */
         case EC600N_STATE_DISCONNECTED: {
+            s_reconnect_fail_cycles++;
             if (g_ec600n_dev.reconnect_step >= EC600N_RECONNECT_STEPS) {
                 if (!s_need_reset_alert) {
                     s_need_reset_alert = true;
                     ec600n_log("[EC600N] 30s retry failed -> setting PING_ESP32 HIGH (need EC600N reset)\r\n");
                 }
+            }
+            if (s_reconnect_fail_cycles >= 6U &&
+                (s_last_auto_soft_reset_tick == 0U || (HAL_GetTick() - s_last_auto_soft_reset_tick >= 120000UL))) {
+                s_last_auto_soft_reset_tick = HAL_GetTick();
+                ec600n_log("[EC600N] Persistent reconnect failure (%u cycles) -> auto AT+CFUN=1,1\r\n",
+                           (unsigned int)s_reconnect_fail_cycles);
+                (void)EC600N_SoftReset();
+                break;
             }
             uint8_t idx = (g_ec600n_dev.reconnect_step < EC600N_RECONNECT_STEPS)
                           ? g_ec600n_dev.reconnect_step
@@ -665,18 +750,27 @@ void EC600N_Process(void)
                     break;
                 }
 
-                /* PDP is still active! Re-open MQTT connection directly */
-                ec600n_log("[EC600N RECONNECT] PDP active (%s), reopening MQTT broker...\r\n",
+                /* PDP is active: refresh TLS, LWT & MQTT socket cleanly before opening */
+                ec600n_log("[EC600N RECONNECT] PDP active (%s), reconfiguring TLS/MQTT...\r\n",
                            g_ec600n_dev.net_info.ip_address);
-                transition_to_state(EC600N_STATE_MQTT_OPEN);
+                transition_to_state(EC600N_STATE_CONFIG_TLS);
             }
             break;
         }
 
         case EC600N_STATE_ERROR:
             s_need_reset_alert = true;
-            if (HAL_GetTick() - s_state_timer >= 10000) {
-                transition_to_state(EC600N_STATE_AT_CHECK);
+            if (HAL_GetTick() - s_state_timer >= 10000U) {
+                s_error_cycles++;
+                if (s_error_cycles >= 2U &&
+                    (s_last_auto_soft_reset_tick == 0U || (HAL_GetTick() - s_last_auto_soft_reset_tick >= 120000UL))) {
+                    s_last_auto_soft_reset_tick = HAL_GetTick();
+                    ec600n_log("[EC600N] Repeated ERROR state -> auto AT+CFUN=1,1\r\n");
+                    (void)EC600N_SoftReset();
+                } else {
+                    s_at_retry_count = 0;
+                    transition_to_state(EC600N_STATE_AT_CHECK);
+                }
             }
             break;
     }
@@ -749,6 +843,47 @@ bool EC600N_Subscribe(const char *topic, uint8_t qos)
 void EC600N_Reconnect(void)
 {
     transition_to_state(EC600N_STATE_DISCONNECTED);
+}
+
+bool EC600N_SoftReset(void)
+{
+    if (ec600n_uart_get_handle() == NULL) {
+        ec600n_uart_init(&huart1);
+        ec600n_parser_init();
+    }
+
+    /* Reset parser/MQTT/retry counters so AT+CFUN=1,1 starts a clean recovery */
+    g_ec600n_parser.waiting_response = false;
+    g_ec600n_mqtt.pub_pending        = false;
+    g_ec600n_mqtt.sub_pending        = false;
+    g_ec600n_mqtt.is_connected       = false;
+    g_ec600n_mqtt.is_opened          = false;
+    g_ec600n_dev.reconnect_step      = 0;
+    s_at_retry_count                 = 0;
+    s_pdp_fail_count                 = 0;
+    s_reconnect_fail_cycles          = 0;
+    s_error_cycles                   = 0;
+    s_ready_csq_fails                = 0;
+    s_need_reset_alert               = false;
+
+    /* Abort any stuck '>' data-entry mode before issuing AT+CFUN=1,1 */
+    const uint8_t esc_crlf[3] = { 0x1B, '\r', '\n' };
+    (void)ec600n_parser_send_raw(esc_crlf, sizeof(esc_crlf), 200);
+    uint32_t t0 = HAL_GetTick();
+    while (HAL_GetTick() - t0 < 50U) {
+        ec600n_parser_process();
+    }
+
+    ec600n_log("[EC600N] Sending AT+CFUN=1,1 to reset modem...\r\n");
+    ec600n_err_t ret = ec600n_parser_send_cmd("AT+CFUN=1,1", "OK", NULL, 0, 2000);
+    if (ret == EC600N_OK) {
+        ec600n_log("[EC600N] AT+CFUN=1,1 accepted -> modem rebooting\r\n");
+    } else {
+        ec600n_log("[EC600N] AT+CFUN=1,1 returned err=%d (continuing re-init)\r\n", (int)ret);
+    }
+
+    transition_to_state(EC600N_STATE_BOOT_WAIT);
+    return (ret == EC600N_OK);
 }
 
 bool EC600N_NeedsResetAlert(void)
