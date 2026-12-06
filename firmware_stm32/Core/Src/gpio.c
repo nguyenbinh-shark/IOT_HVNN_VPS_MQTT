@@ -82,19 +82,12 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
   HAL_GPIO_Init(ESP32_STATUS_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : ESP32_RESET_Pin */
-  GPIO_InitStruct.Pin = ESP32_RESET_Pin;
+  /*Configure GPIO pins : ESP32_RESET_Pin EC600N_RESET_Pin */
+  GPIO_InitStruct.Pin = ESP32_RESET_Pin|EC600N_RESET_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_OD;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(ESP32_RESET_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : EC600N_RESET_Pin */
-  GPIO_InitStruct.Pin = EC600N_RESET_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_PULLUP;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(EC600N_RESET_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /*Configure GPIO pins : motor_Pin valve1_Pin valve2_Pin valve3_Pin */
   GPIO_InitStruct.Pin = motor_Pin|valve1_Pin|valve2_Pin|valve3_Pin;

@@ -109,7 +109,9 @@ static float    s_cached_temp        = 29.4f;
 static float    s_cached_rh          = 71.0f;
 static float    s_cached_soil_pct[4] = { 42.5f, 44.0f, 46.2f, 48.1f };
 static bool     s_soil_ch_ok[4]      = { true, true, true, true };
+static bool     s_soil_fault_sent[4] = { false, false, false, false };
 static bool     s_aht30_ok           = true;
+static bool     s_aht30_fault_sent   = false;
 static uint32_t s_relay_change_tick  = 0;
 
 static bool enqueue_event(const char *json, uint16_t len)
@@ -149,6 +151,19 @@ static void on_irrigation_event(const irrigation_event_info_t *ev)
     enqueue_event(s_event_fmt_buf, ev_len);
   }
   s_telemetry_requested = true;
+}
+
+static void emit_sensor_fault_once(uint8_t row, const char *reason)
+{
+  irrigation_event_info_t ev;
+  memset(&ev, 0, sizeof(ev));
+  strncpy(ev.type, "sensor_fault", sizeof(ev.type) - 1);
+  ev.row = row;
+  if (reason && reason[0] != '\0') {
+    strncpy(ev.reason, reason, sizeof(ev.reason) - 1);
+    ev.has_reason = true;
+  }
+  on_irrigation_event(&ev);
 }
 
 /* Sort helper for 16-sample array (Insertion sort) */
@@ -292,6 +307,14 @@ static void read_all_soil_moisture_pct(float soil_pct[4])
     if (raw[i] < 80U || raw[i] > 4020U) {
       if (s_glitch_count[i] < 20U) s_glitch_count[i]++;
       s_soil_ch_ok[i] = (s_glitch_count[i] < 10U);
+      if (!s_soil_ch_ok[i] && !s_soil_fault_sent[i]) {
+        s_soil_fault_sent[i] = true;
+        static const char *k_soil_names[4] = { "S1 (B-1)", "S2 (B-3)", "S3 (C-1)", "S4 (C-3)" };
+        char msg[88];
+        snprintf(msg, sizeof(msg), "Cam bien dat %s loi ADC=%u (nghi dut/chap day)",
+                 k_soil_names[i], (unsigned int)raw[i]);
+        emit_sensor_fault_once((i < 2U) ? 2U : 3U, msg);
+      }
       if (s_ema_soil_pct[i] >= 0.0f) {
         soil_pct[i] = s_ema_soil_pct[i];
         s_cached_soil_pct[i] = s_ema_soil_pct[i];
@@ -315,9 +338,10 @@ static void read_all_soil_moisture_pct(float soil_pct[4])
       }
     }
 
-    s_glitch_count[i]   = 0;
-    s_soil_ch_ok[i]     = true;
-    s_last_valid_raw[i] = raw_comp;
+    s_glitch_count[i]    = 0;
+    s_soil_ch_ok[i]      = true;
+    s_soil_fault_sent[i] = false;
+    s_last_valid_raw[i]  = raw_comp;
 
     /* Only update clean reference baseline when ALL relays are OFF */
     if (mask == 0U) {
@@ -512,8 +536,7 @@ void blink(void)
 {
   HAL_IWDG_Refresh(&hiwdg);
   HAL_GPIO_WritePin(LED_MCU_GPIO_Port, LED_MCU_Pin, GPIO_PIN_RESET);
-  HAL_Delay(500);
-  for (uint32_t i = 0; i < 75; i++)
+  for (uint32_t i = 0; i < 5; i++)
   {
       HAL_IWDG_Refresh(&hiwdg);
       esp32_link_process(HAL_GetTick());
@@ -725,32 +748,51 @@ int main(void)
       now = HAL_GetTick();
       uint32_t hw_relay_sw_tick = irrigation_get_last_relay_switch_tick();
 
-      /* Periodically update cached temperature & humidity from AHT30 every 1s (skip during 500ms relay transient) */
+      /* Non-blocking 2-phase AHT30 read every 1s (trigger -> wait 80ms -> fetch; skip during 500ms relay transient) */
       static uint32_t s_last_aht30_read = 0;
+      static uint32_t s_aht30_trig_tick = 0;
+      static bool     s_aht30_meas_busy = false;
       static uint8_t  s_aht30_fail_streak = 0;
-      if ((now - s_last_aht30_read >= 1000U) &&
-          (now - s_relay_change_tick >= RELAY_SETTLE_BLANKING_MS) &&
-          (now - hw_relay_sw_tick >= RELAY_SETTLE_BLANKING_MS)) {
-        s_last_aht30_read = now;
+      bool relay_quiet = (now - s_relay_change_tick >= RELAY_SETTLE_BLANKING_MS) &&
+                         (now - hw_relay_sw_tick >= RELAY_SETTLE_BLANKING_MS);
+
+      if (!s_aht30_meas_busy) {
+        if ((now - s_last_aht30_read >= 1000U) && relay_quiet) {
+          s_last_aht30_read = now;
+          if (aht30_trigger(&hi2c1)) {
+            s_aht30_trig_tick = now;
+            s_aht30_meas_busy = true;
+          } else {
+            if (s_aht30_fail_streak < 10U) s_aht30_fail_streak++;
+          }
+        }
+      } else if ((now - s_aht30_trig_tick >= 85U) && relay_quiet) {
+        s_aht30_meas_busy = false;
         float t = 0.0f, h = 0.0f;
-        if (aht30_read(&hi2c1, &t, &h) && t > -20.0f && t < 85.0f && h >= 0.0f && h <= 100.0f) {
+        if (aht30_fetch(&hi2c1, &t, &h) && t > -20.0f && t < 85.0f && h >= 0.0f && h <= 100.0f) {
           s_cached_temp       = t;
           s_cached_rh         = h;
           s_aht30_fail_streak = 0;
           s_aht30_ok          = true;
+          s_aht30_fault_sent  = false;
         } else {
           if (s_aht30_fail_streak < 10U) s_aht30_fail_streak++;
-          if (s_aht30_fail_streak >= 5U) {
-            s_aht30_ok = false;
-            /* Recover I2C1 peripheral if bus locked by EMI */
-            (void)HAL_I2C_DeInit(&hi2c1);
-            MX_I2C1_Init();
-            (void)aht30_init(&hi2c1);
-            s_aht30_fail_streak = 0;
-          }
         }
-        irrigation_set_sensor_health(s_soil_ch_ok, s_aht30_ok);
       }
+
+      if (s_aht30_fail_streak >= 5U) {
+        s_aht30_ok = false;
+        if (!s_aht30_fault_sent) {
+          s_aht30_fault_sent = true;
+          emit_sensor_fault_once(0, "Cam bien AHT30 (I2C1) mat ket noi hoac loi CRC");
+        }
+        /* Recover I2C1 peripheral if bus locked by EMI */
+        (void)HAL_I2C_DeInit(&hi2c1);
+        MX_I2C1_Init();
+        (void)aht30_init(&hi2c1);
+        s_aht30_fail_streak = 0;
+      }
+      irrigation_set_sensor_health(s_soil_ch_ok, s_aht30_ok);
 
       /* Step physics (flow integration and round-robin AUTO evaluation) every 100ms */
       now = HAL_GetTick();

@@ -124,7 +124,11 @@ void MX_RTC_Init(void)
   /* USER CODE BEGIN Check_RTC_BKUP */
   if (HAL_RTCEx_BKUPRead(&hrtc, RTC_BKP_DR1) == RTC_BKP_INIT_FLAG)
   {
-    return; /* RTC already running from previous boot, preserve time! */
+    RTC_TimeTypeDef curTime = {0};
+    RTC_DateTypeDef curDate = {0};
+    if (rtc_is_synced() || (rtc_get_time_date(&curTime, &curDate) && curDate.Year >= 26)) {
+      return; /* RTC already has valid/synced time, preserve it! */
+    }
   }
   /* USER CODE END Check_RTC_BKUP */
 
@@ -149,6 +153,20 @@ void MX_RTC_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN RTC_Init 2 */
+  /* Set offline fallback date/time inside USER CODE so CubeMX never overwrites it: 2026-12-06 20:21:20 */
+  sTime.Hours          = 20;
+  sTime.Minutes        = 21;
+  sTime.Seconds        = 20;
+  sTime.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
+  sTime.StoreOperation = RTC_STOREOPERATION_RESET;
+  (void)HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
+
+  sDate.WeekDay        = RTC_WEEKDAY_SUNDAY;
+  sDate.Month          = RTC_MONTH_DECEMBER;
+  sDate.Date           = 6;
+  sDate.Year           = 26;
+  (void)HAL_RTC_SetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
+
   HAL_PWR_EnableBkUpAccess();
   HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR1, RTC_BKP_INIT_FLAG);
   /* USER CODE END RTC_Init 2 */

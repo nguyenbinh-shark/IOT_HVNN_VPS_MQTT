@@ -30,8 +30,8 @@ static volatile bool     g_finalResultPending = false;
 static volatile bool     g_stm32LinkUp = false;
 static volatile uint32_t g_stm32DpId = 0;
 
-#define FW_TAG                     "ota-reliability-v1"
-#define DOWNLOAD_TOTAL_TIMEOUT_MS  90000UL
+#define FW_TAG                     "ota-reliability-v2"
+#define DOWNLOAD_TOTAL_TIMEOUT_MS  180000UL
 
 enum JobType : uint8_t { JOB_FLASH, JOB_RESET_STM32, JOB_CHECK_STM32 };
 struct Job {

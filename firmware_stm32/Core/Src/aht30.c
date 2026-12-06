@@ -62,35 +62,34 @@ bool aht30_init(I2C_HandleTypeDef *hi2c)
     return true;
 }
 
-bool aht30_read(I2C_HandleTypeDef *hi2c, float *temp_c, float *rh_pct)
+bool aht30_trigger(I2C_HandleTypeDef *hi2c)
 {
-    if (hi2c == NULL || temp_c == NULL || rh_pct == NULL) return false;
+    if (hi2c == NULL) return false;
 
-    /* 1. If not initialized, try to initialize once */
     if (!s_aht30_detected) {
         if (!aht30_init(hi2c)) {
             return false;
         }
     }
 
-    /* 2. Trigger measurement: 0xAC, 0x33, 0x00 */
     uint8_t trigger_cmd[3] = {AHT30_CMD_TRIGGER, 0x33, 0x00};
     if (HAL_I2C_Master_Transmit(hi2c, AHT30_I2C_ADDR, trigger_cmd, 3, 100) != HAL_OK) {
         s_aht30_detected = false;
         return false;
     }
+    return true;
+}
 
-    /* 3. Wait at least 75-80ms for measurement to complete */
-    HAL_Delay(80);
+bool aht30_fetch(I2C_HandleTypeDef *hi2c, float *temp_c, float *rh_pct)
+{
+    if (hi2c == NULL || temp_c == NULL || rh_pct == NULL) return false;
 
-    /* 4. Read 7 bytes: status, rh[19:12], rh[11:4], rh[3:0]|temp[19:16], temp[15:8], temp[7:0], crc8 */
     uint8_t buf[7] = {0};
     if (HAL_I2C_Master_Receive(hi2c, AHT30_I2C_ADDR, buf, 7, 100) != HAL_OK) {
         s_aht30_detected = false;
         return false;
     }
 
-    /* 5. Check busy bit and CRC-8 integrity against relay/EMI noise */
     if (buf[0] & AHT30_STATUS_BUSY) {
         return false;
     }
@@ -98,7 +97,6 @@ bool aht30_read(I2C_HandleTypeDef *hi2c, float *temp_c, float *rh_pct)
         return false;
     }
 
-    /* 6. Extract 20-bit Raw Humidity & 20-bit Raw Temperature */
     uint32_t raw_rh = ((uint32_t)buf[1] << 12) | ((uint32_t)buf[2] << 4) | ((uint32_t)buf[3] >> 4);
     uint32_t raw_temp = (((uint32_t)buf[3] & 0x0F) << 16) | ((uint32_t)buf[4] << 8) | (uint32_t)buf[5];
     if (raw_rh == 0 && raw_temp == 0) {
@@ -117,6 +115,15 @@ bool aht30_read(I2C_HandleTypeDef *hi2c, float *temp_c, float *rh_pct)
     *rh_pct = humidity;
     *temp_c = temperature;
     return true;
+}
+
+bool aht30_read(I2C_HandleTypeDef *hi2c, float *temp_c, float *rh_pct)
+{
+    if (!aht30_trigger(hi2c)) {
+        return false;
+    }
+    HAL_Delay(80);
+    return aht30_fetch(hi2c, temp_c, rh_pct);
 }
 
 bool aht30_is_present(void)

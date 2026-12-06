@@ -23,6 +23,7 @@ static uint8_t  s_reconnect_fail_cycles = 0;
 static uint8_t  s_error_cycles = 0;
 static uint8_t  s_ready_csq_fails = 0;
 static uint32_t s_last_auto_soft_reset_tick = 0;
+static uint32_t s_last_poll_tick = 0;
 
 /* -------------------------------------------------------------------------- */
 /* State Names for Debug Logging                                              */
@@ -64,6 +65,45 @@ static void transition_to_state(ec600n_state_t new_state)
                EC600N_GetStateName(new_state));
     g_ec600n_dev.state = new_state;
     s_state_timer = HAL_GetTick();
+    s_last_poll_tick = 0;
+}
+
+static void pump_parser_ms(uint32_t ms)
+{
+    uint32_t t0 = HAL_GetTick();
+    while (HAL_GetTick() - t0 < ms) {
+        ec600n_parser_process();
+    }
+}
+
+static void send_modem_escape_sequence(bool include_plus_escape)
+{
+    const uint8_t esc_crlf[3] = { 0x1B, '\r', '\n' };
+    (void)ec600n_parser_send_raw(esc_crlf, sizeof(esc_crlf), 200);
+    pump_parser_ms(50U);
+
+    if (include_plus_escape) {
+        /* Standard 3GPP/Quectel +++ guard-time escape from Data/Transparent mode */
+        pump_parser_ms(1050U);
+        const uint8_t plus_seq[3] = { '+', '+', '+' };
+        (void)ec600n_parser_send_raw(plus_seq, sizeof(plus_seq), 200);
+        pump_parser_ms(1050U);
+        const uint8_t crlf[2] = { '\r', '\n' };
+        (void)ec600n_parser_send_raw(crlf, sizeof(crlf), 200);
+        pump_parser_ms(50U);
+    }
+
+    g_ec600n_parser.line_len = 0;
+    g_ec600n_parser.waiting_response = false;
+}
+
+static void reset_rf_stack(void)
+{
+    ec600n_log("[EC600N] Cycling RF stack (AT+CFUN=0 -> AT+CFUN=1)...\r\n");
+    (void)ec600n_parser_send_cmd("AT+CFUN=0", "OK", NULL, 0, 5000);
+    pump_parser_ms(1500U);
+    (void)ec600n_parser_send_cmd("AT+CFUN=1", "OK", NULL, 0, 5000);
+    pump_parser_ms(1000U);
 }
 
 static void close_mqtt_socket_clean(void)
@@ -404,16 +444,25 @@ void EC600N_Process(void)
 
         /* Bước 2: AT Handshake (AT -> OK) */
         case EC600N_STATE_AT_CHECK:
+            if (s_last_poll_tick != 0U && (HAL_GetTick() - s_last_poll_tick < 300U)) {
+                break;
+            }
+            s_last_poll_tick = HAL_GetTick();
             if (ec600n_parser_send_cmd("AT", "OK", NULL, 0, 1000) == EC600N_OK) {
                 s_at_retry_count = 0;
                 transition_to_state(EC600N_STATE_ECHO_OFF);
             } else {
                 s_at_retry_count++;
-                if (s_at_retry_count >= 10) {
+                if (s_at_retry_count == 3U || s_at_retry_count == 7U) {
+                    ec600n_log("[EC600N] AT no response -> sending escape sequence (0x1B / +++)...\r\n");
+                    send_modem_escape_sequence(true);
+                } else if (s_at_retry_count == 5U) {
+                    ec600n_log("[EC600N] AT no response -> recovering USART1 & DMA...\r\n");
+                    (void)ec600n_uart_recover();
+                }
+                if (s_at_retry_count >= 10U) {
                     ec600n_log("[EC600N] AT handshake failed after 10 attempts!\r\n");
                     transition_to_state(EC600N_STATE_ERROR);
-                } else {
-                    HAL_Delay(300);
                 }
             }
             break;
@@ -442,6 +491,10 @@ void EC600N_Process(void)
 
         /* Bước 3: Kiểm tra SIM bằng AT+CPIN? */
         case EC600N_STATE_CHECK_SIM: {
+            if (s_last_poll_tick != 0U && (HAL_GetTick() - s_last_poll_tick < 1000U)) {
+                break;
+            }
+            s_last_poll_tick = HAL_GetTick();
             char resp[64];
             if (ec600n_parser_send_cmd("AT+CPIN?", "OK", resp, sizeof(resp), 2000) == EC600N_OK) {
                 if (strstr(resp, "+CPIN: READY")) {
@@ -456,52 +509,53 @@ void EC600N_Process(void)
             if (HAL_GetTick() - s_state_timer >= 15000U) {
                 ec600n_log("[EC600N] SIM check timeout!\r\n");
                 transition_to_state(EC600N_STATE_ERROR);
-            } else {
-                HAL_Delay(1000);
             }
             break;
         }
 
         /* Bước 4: Kiểm tra sóng bằng AT+CSQ */
         case EC600N_STATE_CHECK_SIGNAL:
+            if (s_last_poll_tick != 0U && (HAL_GetTick() - s_last_poll_tick < 500U)) {
+                break;
+            }
+            s_last_poll_tick = HAL_GetTick();
             if (query_signal_quality()) {
                 transition_to_state(EC600N_STATE_WAIT_NETWORK);
             } else if (HAL_GetTick() - s_state_timer >= 10000U) {
                 ec600n_log("[EC600N] Signal check timeout!\r\n");
                 transition_to_state(EC600N_STATE_ERROR);
-            } else {
-                HAL_Delay(500);
             }
             break;
 
         /* Bước 5: Chờ đăng ký mạng bằng AT+CEREG? */
         case EC600N_STATE_WAIT_NETWORK:
+            if (s_last_poll_tick != 0U && (HAL_GetTick() - s_last_poll_tick < 1000U)) {
+                break;
+            }
+            s_last_poll_tick = HAL_GetTick();
             if (query_network_registration()) {
                 query_operator_name();
                 ec600n_log("[EC600N] 4G LTE Network Registered: %s\r\n",
                            g_ec600n_dev.net_info.operator_name[0] ? g_ec600n_dev.net_info.operator_name : "Home");
                 transition_to_state(EC600N_STATE_CHECK_ATTACH);
-            } else {
-                if (HAL_GetTick() - s_state_timer >= EC600N_NET_REG_TIMEOUT_MS) {
-                    ec600n_log("[EC600N] Network registration timeout!\r\n");
-                    transition_to_state(EC600N_STATE_ERROR);
-                } else {
-                    HAL_Delay(1000);
-                }
+            } else if (HAL_GetTick() - s_state_timer >= EC600N_NET_REG_TIMEOUT_MS) {
+                ec600n_log("[EC600N] Network registration timeout!\r\n");
+                reset_rf_stack();
+                transition_to_state(EC600N_STATE_ERROR);
             }
             break;
 
         /* Bước 6: Kiểm tra attach bằng AT+CGATT? */
         case EC600N_STATE_CHECK_ATTACH:
+            if (s_last_poll_tick != 0U && (HAL_GetTick() - s_last_poll_tick < 1000U)) {
+                break;
+            }
+            s_last_poll_tick = HAL_GetTick();
             if (query_attach_status()) {
                 ec600n_log("[EC600N] GPRS/LTE Attached (+CGATT: 1)\r\n");
                 transition_to_state(EC600N_STATE_CONFIG_APN);
-            } else {
-                if (HAL_GetTick() - s_state_timer >= 15000) {
-                    transition_to_state(EC600N_STATE_WAIT_NETWORK);
-                } else {
-                    HAL_Delay(1000);
-                }
+            } else if (HAL_GetTick() - s_state_timer >= 15000U) {
+                transition_to_state(EC600N_STATE_WAIT_NETWORK);
             }
             break;
 
@@ -545,6 +599,9 @@ void EC600N_Process(void)
                 break;
             }
             char cmd[128];
+            if (s_pdp_fail_count == 2U) {
+                reset_rf_stack();
+            }
             if (s_pdp_fail_count > 0) {
                 /* Deactivate zombie PDP context & re-apply MobiFone APN before retrying QIACT */
                 snprintf(cmd, sizeof(cmd), "AT+QIDEACT=%u", (unsigned int)EC600N_PDP_CONTEXT_ID);
@@ -769,6 +826,8 @@ void EC600N_Process(void)
                     (void)EC600N_SoftReset();
                 } else {
                     s_at_retry_count = 0;
+                    (void)ec600n_uart_recover();
+                    send_modem_escape_sequence(true);
                     transition_to_state(EC600N_STATE_AT_CHECK);
                 }
             }
@@ -866,16 +925,19 @@ bool EC600N_SoftReset(void)
     s_ready_csq_fails                = 0;
     s_need_reset_alert               = false;
 
-    /* Abort any stuck '>' data-entry mode before issuing AT+CFUN=1,1 */
-    const uint8_t esc_crlf[3] = { 0x1B, '\r', '\n' };
-    (void)ec600n_parser_send_raw(esc_crlf, sizeof(esc_crlf), 200);
-    uint32_t t0 = HAL_GetTick();
-    while (HAL_GetTick() - t0 < 50U) {
-        ec600n_parser_process();
-    }
+    /* Recover USART1 & DMA cleanly before issuing escape + AT+CFUN=1,1 */
+    (void)ec600n_uart_recover();
+
+    /* Abort any stuck '>' data-entry mode first */
+    send_modem_escape_sequence(false);
 
     ec600n_log("[EC600N] Sending AT+CFUN=1,1 to reset modem...\r\n");
     ec600n_err_t ret = ec600n_parser_send_cmd("AT+CFUN=1,1", "OK", NULL, 0, 2000);
+    if (ret != EC600N_OK) {
+        /* If stuck in transparent/data mode, try +++ guard-time escape then retry once */
+        send_modem_escape_sequence(true);
+        ret = ec600n_parser_send_cmd("AT+CFUN=1,1", "OK", NULL, 0, 2000);
+    }
     if (ret == EC600N_OK) {
         ec600n_log("[EC600N] AT+CFUN=1,1 accepted -> modem rebooting\r\n");
     } else {

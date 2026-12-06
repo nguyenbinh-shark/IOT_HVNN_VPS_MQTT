@@ -299,7 +299,7 @@ static void handleSave() {
   copyArgTrim("w_ssid", s_cfg->wifiSsid, sizeof(s_cfg->wifiSsid));
   copyArgRaw("w_pass", s_cfg->wifiPass, sizeof(s_cfg->wifiPass));
   s_cfg->wifiRetryMs   = clampU32(s_server.arg("w_retry").toInt(), 500, 60000, s_cfg->wifiRetryMs);
-  s_cfg->wifiTimeoutMs = clampU32(s_server.arg("w_tmo").toInt(), 2000, 30000, s_cfg->wifiTimeoutMs);
+  s_cfg->wifiTimeoutMs = clampU32(s_server.arg("w_tmo").toInt(), 2000, 60000, s_cfg->wifiTimeoutMs);
 
   copyArgTrim("ap_ssid", s_cfg->apSsid, sizeof(s_cfg->apSsid), false);
   if (s_server.hasArg("ap_pass")) {
@@ -329,7 +329,7 @@ static void handleSave() {
   copyArgTrim("t_stat",   s_cfg->topicStatus,      sizeof(s_cfg->topicStatus), false);
 
   copyArgTrim("fw_url", s_cfg->defaultFwUrl, sizeof(s_cfg->defaultFwUrl));
-  s_cfg->httpTimeoutMs = clampU32(s_server.arg("h_tmo").toInt(), 2000, 60000, s_cfg->httpTimeoutMs);
+  s_cfg->httpTimeoutMs = clampU32(s_server.arg("h_tmo").toInt(), 2000, 120000, s_cfg->httpTimeoutMs);
   s_cfg->httpsInsecure = s_server.hasArg("h_insec");
 
   bool apChanged = (strcmp(prevApSsid, s_cfg->apSsid) != 0) ||

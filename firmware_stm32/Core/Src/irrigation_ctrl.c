@@ -27,7 +27,7 @@
 #define IRRIGATION_FLASH_SLOT_COUNT     (IRRIGATION_FLASH_SECTOR_SIZE / IRRIGATION_FLASH_RECORD_SIZE)
 #define IRRIGATION_FLASH_HEADER_MAGIC   0x49524346UL /* "IRCF" */
 #define IRRIGATION_FLASH_COMMIT_MAGIC   0x434F4D54UL /* "COMT" */
-#define IRRIGATION_FLASH_FORMAT_VER     1U
+#define IRRIGATION_FLASH_FORMAT_VER     2U
 
 typedef struct __attribute__((aligned(4))) {
     uint32_t            header_magic;
@@ -52,7 +52,7 @@ static irrigation_system_state_t s_system = {
     .seq          = 0,
     .pump         = false,
     .tank_ok      = true,
-    .control_mode = "manual",
+    .control_mode = "auto",
     .rssi_dbm     = -67,
     .rows = {
         { .id = 1, .valve = false, .daily_l = 0.0f, .flow_lpm = 0.0f, .mode = ROW_MODE_IDLE, .pending = false, .cycle_l = 0.0f, .active_sec = 0 },
@@ -62,17 +62,17 @@ static irrigation_system_state_t s_system = {
 };
 
 static irrigation_config_t s_config = {
-    .scheduleCount     = 2,
-    .scheduleHour      = { 6, 17 },
-    .scheduleMinute    = { 0, 0 },
+    .scheduleCount     = 4,
+    .scheduleHour      = { 6, 10, 14, 18 },
+    .scheduleMinute    = { 0, 0, 0, 0 },
     .row1Mode          = "volume",
     .row1DurationSec   = 45,
-    .targetL           = { 2.0f, 2.0f, 2.0f },
+    .targetL           = { 0.15f, 0.15f, 0.15f },
     .maxSeconds        = { 900, 900, 900 },
-    .low               = { 35.0f, 38.0f },
-    .high              = { 55.0f, 58.0f },
+    .low               = { 70.0f, 70.0f },
+    .high              = { 85.0f, 85.0f },
     .soakSeconds       = { 1800, 1800 },
-    .vpdHot            = 1.5f,
+    .vpdHot            = 1.2f,
     .vpdThresholdBoost = 8.0f,
     .vpdVolumeBoost    = 0.35f,
     .soilDry           = { 3100, 3100, 3100, 3100 },
@@ -82,9 +82,9 @@ static irrigation_config_t s_config = {
     .noFlowDelaySec    = 5,
     .autoSliceSeconds  = AUTO_SLICE_DEFAULT_SEC,
     .potDripRateLph    = {
-        { POT_DRIP_DEFAULT_LPH, POT_DRIP_DEFAULT_LPH, POT_DRIP_DEFAULT_LPH, POT_DRIP_DEFAULT_LPH },
-        { POT_DRIP_DEFAULT_LPH, POT_DRIP_DEFAULT_LPH, POT_DRIP_DEFAULT_LPH, POT_DRIP_DEFAULT_LPH },
-        { POT_DRIP_DEFAULT_LPH, POT_DRIP_DEFAULT_LPH, POT_DRIP_DEFAULT_LPH, POT_DRIP_DEFAULT_LPH }
+        { 3.6f, 3.6f, 3.6f, 3.6f },
+        { 3.6f, 3.6f, 3.6f, 3.6f },
+        { 4.2f, 4.2f, 4.2f, 4.2f }
     },
     .dripCalibrated    = true,
     .configVersion     = 1
@@ -632,7 +632,7 @@ void irrigation_init(void)
 
     s_system.seq = 0;
     s_system.tank_ok = true;
-    strncpy(s_system.control_mode, "manual", sizeof(s_system.control_mode) - 1);
+    strncpy(s_system.control_mode, "auto", sizeof(s_system.control_mode) - 1);
 
     memset(s_pot_daily_l, 0, sizeof(s_pot_daily_l));
     memset(s_pot_cycle_l, 0, sizeof(s_pot_cycle_l));

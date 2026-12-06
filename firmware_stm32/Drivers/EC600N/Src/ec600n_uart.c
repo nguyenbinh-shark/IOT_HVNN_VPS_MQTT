@@ -6,6 +6,7 @@
   */
 
 #include "ec600n_uart.h"
+#include "usart.h"
 #include <string.h>
 
 ec600n_uart_ctx_t g_ec600n_uart_ctx;
@@ -87,6 +88,15 @@ ec600n_err_t ec600n_uart_init(UART_HandleTypeDef *huart)
 
     g_ec600n_uart_ctx.is_initialized = true;
     return EC600N_OK;
+}
+
+ec600n_err_t ec600n_uart_recover(void)
+{
+    UART_HandleTypeDef *huart = g_ec600n_uart_ctx.huart ? g_ec600n_uart_ctx.huart : &huart1;
+    (void)HAL_UART_Abort(huart);
+    (void)HAL_UART_DeInit(huart);
+    MX_USART1_UART_Init();
+    return ec600n_uart_init(huart);
 }
 
 /* -------------------------------------------------------------------------- */

@@ -16,11 +16,13 @@
 #define DEMCR_VC_CORERESET (1UL << 0)
 #define AIRCR_SYSRESET 0x05FA0004UL
 
-// STM32 DBGMCU.
+// STM32 DBGMCU & IWDG (RM0368 / stm32f401xc.h).
 #define DBGMCU_IDCODE  0xE0042000UL
 #define DBGMCU_APB1_FZ 0xE0042008UL
 #define DBG_WWDG_STOP  (1UL << 11)
 #define DBG_IWDG_STOP  (1UL << 12)
+#define IWDG_KR        0x40003000UL   // APB1PERIPH_BASE + 0x3000UL, offset 0x00
+#define IWDG_KEY_RELOAD 0x0000AAAAUL  // Reload-only key (never 0xCCCC start key)
 #define FLASH_SIZE_REG 0x1FFF7A20UL   // F_SIZE (KB) in the upper half-word
 
 // F4 flash interface (RM0090 / RM0368).
@@ -49,8 +51,11 @@
 #define CR_STRT        (1UL << 16)
 #define CR_LOCK        (1UL << 31)
 
-#define ERASE_TIMEOUT_MS   5000      // 128 KB sector max ~2 s at x32
-#define PROGRAM_TIMEOUT_MS 100
+#define ERASE_TIMEOUT_MS          5000      // 128 KB sector max ~2 s at x32
+#define PROGRAM_TIMEOUT_MS        100
+#define FLASH_TOTAL_TIMEOUT_MS    180000UL  // hard 3-min ceiling across erase+program+verify
+#define VERIFY_MAX_BLOCK_RETRIES  3
+#define VERIFY_MAX_TOTAL_RETRIES  10
 
 #define CHUNK_WORDS    256           // 1 KB per SWD block / progress step
 
@@ -118,6 +123,36 @@ static bool connectUnderReset(uint32_t* dpId) {
   return halted;
 }
 #endif
+
+static void kickTargetIwdg() {
+  (void)memWrite32(IWDG_KR, IWDG_KEY_RELOAD);
+}
+
+static bool freezeAndKickWatchdog() {
+  uint32_t fz = 0;
+  if (!memRead32(DBGMCU_APB1_FZ, &fz)) {
+    return false;
+  }
+  uint32_t want = fz | DBG_IWDG_STOP | DBG_WWDG_STOP;
+  if (!memWrite32(DBGMCU_APB1_FZ, want)) {
+    return false;
+  }
+  uint32_t got = 0;
+  bool ok = memRead32(DBGMCU_APB1_FZ, &got) && ((got & (DBG_IWDG_STOP | DBG_WWDG_STOP)) == (DBG_IWDG_STOP | DBG_WWDG_STOP));
+  kickTargetIwdg();
+  return ok;
+}
+
+static bool reattachHalted() {
+  if (!swdConnect() || !swdPowerUp()) {
+    return false;
+  }
+  if (!memWrite32(DHCSR, DHCSR_HALT) || !waitHalted(100)) {
+    return false;
+  }
+  (void)freezeAndKickWatchdog();
+  return true;
+}
 
 static void releaseTarget(bool run) {
   if (run) {
@@ -201,10 +236,10 @@ bool stm32Connect(Stm32Info* info, char* err, size_t errLen) {
   if (memRead32(FLASH_SIZE_REG, &fsz)) info->flashSizeKB = fsz >> 16;
   Serial.printf("[STM32] flash size %lu KB, RDP level 0\n", (unsigned long)info->flashSizeKB);
 
-  // Freeze IWDG/WWDG while the core is halted.
-  uint32_t fz = 0;
-  memRead32(DBGMCU_APB1_FZ, &fz);
-  memWrite32(DBGMCU_APB1_FZ, fz | DBG_IWDG_STOP | DBG_WWDG_STOP);
+  // Freeze IWDG/WWDG while the core is halted and reload IWDG counter.
+  if (!freezeAndKickWatchdog()) {
+    Serial.println("[STM32] WARN: could not verify DBGMCU_APB1_FZ freeze (will keep kicking IWDG_KR)");
+  }
   return true;
 }
 
@@ -261,13 +296,18 @@ static void flashLock() {
   memWrite32(FLASH_CR, CR_LOCK);
 }
 
-static bool flashEraseSectors(uint32_t length, Stm32ProgressFn progress, char* err, size_t errLen) {
+static bool flashEraseSectors(uint32_t length, uint32_t opStartMs, Stm32ProgressFn progress, char* err, size_t errLen) {
   int needed = 0;
   uint32_t covered = 0;
   while (needed < kSectorCount && covered < length) covered += kSectorSize[needed++];
   if (covered < length) { SETERR("Image larger than flash"); return false; }
 
   for (int s = 0; s < needed; s++) {
+    if ((uint32_t)(millis() - opStartMs) >= FLASH_TOTAL_TIMEOUT_MS) {
+      SETERR("Flash total timeout (>%lus) during erase", (unsigned long)(FLASH_TOTAL_TIMEOUT_MS / 1000UL));
+      return false;
+    }
+    kickTargetIwdg();
     if (progress) progress("erase", s, needed);
     Serial.printf("[FLASH] erasing sector %d (%lu KB)\n", s, (unsigned long)(kSectorSize[s] / 1024));
     if (!flashWaitReady(PROGRAM_TIMEOUT_MS, err, errLen)) return false;
@@ -292,13 +332,14 @@ static size_t readChunk(File& f, uint32_t* words) {
   return (got + 3) / 4;
 }
 
-static bool flashProgram(const char* path, uint32_t size, Stm32ProgressFn progress,
+static bool flashProgram(const char* path, uint32_t size, uint32_t opStartMs, Stm32ProgressFn progress,
                          char* err, size_t errLen) {
   File f = LittleFS.open(path, "r");
   if (!f) { SETERR("Cannot open %s", path); return false; }
 
   static uint32_t buf[CHUNK_WORDS];
   uint32_t offset = 0;
+  uint32_t chunkIdx = 0;
   if (!memWrite32(FLASH_CR, CR_PG | CR_PSIZE_X32)) {
     f.close();
     SETERR("SWD write failed setting PG");
@@ -306,6 +347,17 @@ static bool flashProgram(const char* path, uint32_t size, Stm32ProgressFn progre
   }
 
   while (offset < size) {
+    if ((uint32_t)(millis() - opStartMs) >= FLASH_TOTAL_TIMEOUT_MS) {
+      f.close();
+      memWrite32(FLASH_CR, 0);
+      SETERR("Flash total timeout (>%lus) during program", (unsigned long)(FLASH_TOTAL_TIMEOUT_MS / 1000UL));
+      return false;
+    }
+    if ((chunkIdx & 0x07U) == 0U) {
+      kickTargetIwdg();
+    }
+    chunkIdx++;
+
     size_t n = readChunk(f, buf);
     if (n == 0) { f.close(); SETERR("Short read from %s", path); return false; }
     if (!memWriteBlock(STM32_FLASH_BASE + offset, buf, n)) {
@@ -324,7 +376,7 @@ static bool flashProgram(const char* path, uint32_t size, Stm32ProgressFn progre
   return true;
 }
 
-static bool flashVerify(const char* path, uint32_t size, Stm32ProgressFn progress,
+static bool flashVerify(const char* path, uint32_t size, uint32_t opStartMs, Stm32ProgressFn progress,
                         char* err, size_t errLen) {
   File f = LittleFS.open(path, "r");
   if (!f) { SETERR("Cannot open %s", path); return false; }
@@ -332,15 +384,51 @@ static bool flashVerify(const char* path, uint32_t size, Stm32ProgressFn progres
   static uint32_t want[CHUNK_WORDS];
   static uint32_t got[CHUNK_WORDS];
   uint32_t offset = 0;
+  uint32_t chunkIdx = 0;
+  int totalRetries = 0;
+
   while (offset < size) {
-    size_t n = readChunk(f, want);
-    if (n == 0) { f.close(); SETERR("Short read from %s", path); return false; }
-    if (!memReadBlock(STM32_FLASH_BASE + offset, got, n)) {
+    if ((uint32_t)(millis() - opStartMs) >= FLASH_TOTAL_TIMEOUT_MS) {
       f.close();
-      SETERR("SWD error reading back 0x%08lX (%s)",
-             (unsigned long)(STM32_FLASH_BASE + offset), swdErrorStr(swdLastError()));
+      SETERR("Flash total timeout (>%lus) during verify", (unsigned long)(FLASH_TOTAL_TIMEOUT_MS / 1000UL));
       return false;
     }
+    if ((chunkIdx & 0x07U) == 0U) {
+      kickTargetIwdg();
+    }
+    chunkIdx++;
+
+    size_t n = readChunk(f, want);
+    if (n == 0) { f.close(); SETERR("Short read from %s", path); return false; }
+
+    bool readOk = false;
+    for (int attempt = 0; attempt < VERIFY_MAX_BLOCK_RETRIES; attempt++) {
+      if (memReadBlock(STM32_FLASH_BASE + offset, got, n)) {
+        readOk = true;
+        break;
+      }
+      int lastErr = swdLastError();
+      if (totalRetries >= VERIFY_MAX_TOTAL_RETRIES || (attempt + 1) >= VERIFY_MAX_BLOCK_RETRIES) {
+        SETERR("SWD error reading back 0x%08lX (%s) after %d retries",
+               (unsigned long)(STM32_FLASH_BASE + offset), swdErrorStr(lastErr), totalRetries);
+        break;
+      }
+      totalRetries++;
+      Serial.printf("[VERIFY] SWD read error at 0x%08lX (%s), retry %d/%d...\n",
+                    (unsigned long)(STM32_FLASH_BASE + offset), swdErrorStr(lastErr),
+                    totalRetries, VERIFY_MAX_TOTAL_RETRIES);
+      if (!reattachHalted()) {
+        SETERR("SWD reattach failed at 0x%08lX (%s)",
+               (unsigned long)(STM32_FLASH_BASE + offset), swdErrorStr(swdLastError()));
+        break;
+      }
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (!readOk) {
+      f.close();
+      return false;
+    }
+
     for (size_t i = 0; i < n; i++) {
       if (want[i] != got[i]) {
         f.close();
@@ -432,10 +520,10 @@ bool stm32FlashFile(const char* path, Stm32ProgressFn progress, char* err, size_
 
   uint32_t t0 = millis();
   bool ok = flashUnlock(err, errLen) &&
-            flashEraseSectors(size, progress, err, errLen) &&
-            flashProgram(path, size, progress, err, errLen);
+            flashEraseSectors(size, t0, progress, err, errLen) &&
+            flashProgram(path, size, t0, progress, err, errLen);
   flashLock();
-  if (ok) ok = flashVerify(path, size, progress, err, errLen);
+  if (ok) ok = flashVerify(path, size, t0, progress, err, errLen);
 
   if (!ok) {
     Serial.printf("[FLASH] failed: %s\n", err ? err : "");

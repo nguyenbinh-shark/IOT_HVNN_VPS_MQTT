@@ -56,6 +56,7 @@ extern ec600n_uart_ctx_t g_ec600n_uart_ctx;
 
 /* Lifecycle and operations */
 ec600n_err_t ec600n_uart_init(UART_HandleTypeDef *huart);
+ec600n_err_t ec600n_uart_recover(void);
 ec600n_err_t ec600n_uart_send(const uint8_t *data, uint16_t len, uint32_t timeout_ms);
 bool         ec600n_uart_pop(uint8_t *byte);
 bool         ec600n_uart_push(uint8_t byte);

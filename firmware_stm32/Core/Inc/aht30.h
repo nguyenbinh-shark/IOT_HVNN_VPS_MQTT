@@ -25,7 +25,17 @@ extern "C" {
 bool aht30_init(I2C_HandleTypeDef *hi2c);
 
 /**
- * @brief  Trigger measurement and read Temperature and Relative Humidity.
+ * @brief  Trigger an AHT30 measurement (non-blocking, wait >=80ms before calling aht30_fetch).
+ */
+bool aht30_trigger(I2C_HandleTypeDef *hi2c);
+
+/**
+ * @brief  Read previously triggered AHT30 measurement (non-blocking).
+ */
+bool aht30_fetch(I2C_HandleTypeDef *hi2c, float *temp_c, float *rh_pct);
+
+/**
+ * @brief  Trigger measurement and read Temperature and Relative Humidity (blocking ~80ms).
  * @param  hi2c Pointer to I2C handle
  * @param  temp_c Output pointer for Temperature in Celsius
  * @param  rh_pct Output pointer for Relative Humidity in % (0 - 100)

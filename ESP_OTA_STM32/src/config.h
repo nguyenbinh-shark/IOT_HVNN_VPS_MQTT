@@ -13,7 +13,7 @@
 #define WIFI_PASSWORD             ""
 #endif
 #define WIFI_RETRY_INTERVAL_MS    3000    // base retry interval when WiFi disconnected
-#define WIFI_CONNECT_TIMEOUT_MS   15000   // safety timeout for DHCP + AP_STA channel switch
+#define WIFI_CONNECT_TIMEOUT_MS   20000   // safety timeout for DHCP + AP_STA channel switch
 
 // ---- SoftAP (always-available lightweight setup portal at 192.168.4.1) ----
 #define AP_SSID                   "ESP32-SWD-Setup"
@@ -32,7 +32,7 @@
 #define EC600N_MQTT_SSL_ENABLE    1       /* 1 = Enable SSL for MQTT client */
 
 #define MQTT_RETRY_INTERVAL_MS    5000    // base retry interval for MQTTS reconnect
-#define MQTT_TLS_HANDSHAKE_SEC    10
+#define MQTT_TLS_HANDSHAKE_SEC    15
 
 // 1 = skip broker certificate validation (debug only). 0 = verify against
 // MQTT_ROOT_CA below (DigiCert Global Root G2, used by EMQX Serverless).
@@ -51,7 +51,7 @@
 // Used when the flash payload is empty (or has no URL).
 #define FIRMWARE_DEFAULT_URL      ""
 #define FIRMWARE_PATH             "/firmware.bin"
-#define HTTP_TIMEOUT_MS           15000
+#define HTTP_TIMEOUT_MS           30000
 // 1 = accept any HTTPS server certificate for .bin downloads.
 #define HTTPS_DOWNLOAD_INSECURE   1
 
