@@ -14,6 +14,30 @@ export interface RowTelemetry {
   mode?: RowMode;
 }
 
+export interface DailyWaterDay {
+  date: string; // YYYY-MM-DD
+  row_a_l: number;
+  row_b_l: number;
+  row_c_l: number;
+  total_l: number;
+  samples: number;
+  reset_detected?: boolean;
+}
+
+export interface DailyWaterResponse {
+  device_id: string;
+  days_requested: number;
+  timezone?: string;
+  days: DailyWaterDay[];
+  summary: {
+    total_a_l: number;
+    total_b_l: number;
+    total_c_l: number;
+    total_l: number;
+    days_with_data: number;
+  };
+}
+
 export interface TelemetrySample {
   id?: string | number;
   device_id: string;

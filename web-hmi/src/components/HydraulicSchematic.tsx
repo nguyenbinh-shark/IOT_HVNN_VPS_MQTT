@@ -290,11 +290,11 @@ export default function HydraulicSchematic({
 
   const rowSpecs = [
     {
-      id: 1 as const,
+      id: 3 as const,
       y: 76,
-      title: "Hàng A — Hẹn giờ",
-      sensors: [false, false, false, false],
-      soilIdx: [-1, -1, -1, -1],
+      title: "Hàng C — Đa cảm biến (Đất + KK)",
+      sensors: [true, false, true, false],
+      soilIdx: [2, -1, 3, -1],
     },
     {
       id: 2 as const,
@@ -304,11 +304,11 @@ export default function HydraulicSchematic({
       soilIdx: [0, -1, 1, -1],
     },
     {
-      id: 3 as const,
+      id: 1 as const,
       y: 296,
-      title: "Hàng C — Đa cảm biến (Đất + KK)",
-      sensors: [true, false, true, false],
-      soilIdx: [2, -1, 3, -1],
+      title: "Hàng A — Hẹn giờ",
+      sensors: [false, false, false, false],
+      soilIdx: [-1, -1, -1, -1],
     },
   ];
 
@@ -679,7 +679,7 @@ export default function HydraulicSchematic({
 
       {/* Sơ đồ SVG: Bể nước (trên) + Máy bơm (dưới) bên trái */}
       <div className="w-full rounded-xl bg-slate-50/70 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2 sm:p-3 transition-colors">
-        <svg data-hydraulic="true" viewBox="0 0 610 362" className="w-full h-auto select-none" role="img" aria-label="Sơ đồ thủy lực 3 hàng cà chua">
+        <svg data-hydraulic="true" viewBox="0 0 610 366" className="w-full h-auto select-none" role="img" aria-label="Sơ đồ thủy lực 3 hàng cà chua">
           <defs>
             <clipPath id="tomato-tank-clip">
               <rect x="31" y="25" width="74" height="90" rx="6" />
@@ -876,33 +876,33 @@ export default function HydraulicSchematic({
           {/* Ống đẩy 3D từ Bơm -> Ngã ba ống góp (132, 258) */}
           <PipeRun d="M 100 258 L 132 258" width={9} pressurized={mainPipeActive} flowing={mainPipeActive && anyValveFlowing} />
 
-          {/* Ống góp đứng phân phối có hướng chảy thực tế: đi LÊN tới Hàng 2 & Hàng 1, đi XUỐNG tới Hàng 3 */}
+          {/* Ống góp đứng phân phối có hướng chảy thực tế: đi LÊN tới Hàng B & Hàng C, đi XUỐNG tới Hàng A */}
           <PipeRun
             d="M 132 258 L 132 186"
             width={9}
             pressurized={mainPipeActive}
-            flowing={flow1 || flow2}
+            flowing={flow3 || flow2}
           />
           <PipeRun
             d="M 132 186 L 132 82 Q 132 76 138 76 L 158 76"
             width={8.5}
             pressurized={mainPipeActive}
-            flowing={flow1}
+            flowing={flow3}
           />
           <PipeRun d="M 132 186 L 158 186" width={8} pressurized={mainPipeActive} flowing={flow2} />
           <PipeRun
             d="M 132 258 L 132 290 Q 132 296 138 296 L 158 296"
             width={8.5}
             pressurized={mainPipeActive}
-            flowing={flow3}
+            flowing={flow1}
           />
 
-          {/* Các khớp nối PVC Tê chia 3 ngã tại ống góp (giữ nguyên góc cua bo tròn ở Hàng 1 và Hàng 3) */}
+          {/* Các khớp nối PVC Tê chia 3 ngã tại ống góp (giữ nguyên góc cua bo tròn ở Hàng C và Hàng A) */}
           <g className="pointer-events-none">
             {/* Ngã ba từ bơm vào ống góp */}
             <rect x="125" y="251" width="14" height="14" rx="3" fill="#334155" />
             <circle cx="132" cy="258" r="3" fill={mainPipeActive ? "#38bdf8" : "#94a3b8"} />
-            {/* Ngã ba Hàng 2 */}
+            {/* Ngã ba Hàng B */}
             <rect x="125" y="179" width="14" height="14" rx="3" fill="#334155" />
             <circle cx="132" cy="186" r="3" fill={flow2 ? "#38bdf8" : "#94a3b8"} />
           </g>
@@ -1065,10 +1065,11 @@ export default function HydraulicSchematic({
           </g>
 
           {/* 3 Nhánh hàng */}
-          {rowSpecs.map((spec, idx) => {
-            const rowData = rows[idx];
+          {rowSpecs.map((spec) => {
+            const rowIndex = (spec.id - 1) as 0 | 1 | 2;
+            const rowData = rows[rowIndex];
             const active = rowData.valve;
-            const isFlowing = isRowFlowing(idx as 0 | 1 | 2);
+            const isFlowing = isRowFlowing(rowIndex);
             const y = spec.y;
 
             return (
@@ -1444,6 +1445,40 @@ export default function HydraulicSchematic({
                         rx="2"
                         fill={isFlowing ? "#0284c7" : "#c26d45"}
                       />
+
+                      {/* Khay hứng nước dưới đáy chậu (dành riêng cho Hàng A) */}
+                      {spec.id === 1 && (
+                        <g>
+                          <title>{`Khay hứng nước đáy chậu ${potCode}`}</title>
+                          {/* Thân khay hứng nước */}
+                          <path
+                            d={`M ${cx - 23} ${y + 52} L ${cx - 20} ${y + 56.5} Q ${cx - 19} ${y + 57.5} ${cx - 17} ${y + 57.5} L ${cx + 17} ${y + 57.5} Q ${cx + 19} ${y + 57.5} ${cx + 20} ${y + 56.5} L ${cx + 23} ${y + 52} Z`}
+                            fill={isFlowing ? "#bae6fd" : "#fae8d4"}
+                            stroke={isFlowing ? "#0284c7" : "#c26d45"}
+                            strokeWidth="1.2"
+                          />
+                          {/* Vành gờ miệng khay */}
+                          <rect
+                            x={cx - 24}
+                            y={y + 51}
+                            width="48"
+                            height="2.4"
+                            rx="1.2"
+                            fill={isFlowing ? "#0284c7" : "#c26d45"}
+                          />
+                          {/* Nước đọng trong khay khi đang tưới */}
+                          {isFlowing && (
+                            <rect
+                              x={cx - 17}
+                              y={y + 54}
+                              width="34"
+                              height="2"
+                              rx="0.8"
+                              fill="#0ea5e9"
+                            />
+                          )}
+                        </g>
+                      )}
 
                       <text x={cx} y={y + 39} textAnchor="middle" className="fill-slate-700 text-[9.5px] font-extrabold">
                         {potCode}

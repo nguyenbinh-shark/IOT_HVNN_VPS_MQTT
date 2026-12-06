@@ -47,6 +47,7 @@ import type {
 } from "./types";
 import { DEFAULT_CONFIG, EVENT_META, formatRowName, normalizeRole, ROLE_META } from "./types";
 import { BackendApi, connectRealtimeSocket } from "./services/api";
+import { getTokenRemainingMs, isTokenExpired, readStoredAuthSession } from "./utils/authSession";
 import {
   calcVpdKpa,
   createDemoAlerts,
@@ -107,16 +108,15 @@ export default function App() {
     );
   });
 
+  const initialSessionExpiredRef = useRef(false);
   const [auth, setAuth] = useState<AuthSession | null>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEYS.auth);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as AuthSession;
-      return parsed?.token ? { ...parsed, role: normalizeRole(parsed.role) } : null;
-    } catch {
-      return null;
-    }
+    const { session, expired } = readStoredAuthSession(STORAGE_KEYS.auth);
+    initialSessionExpiredRef.current = expired;
+    return session;
   });
+  const authTokenRef = useRef<string>(auth?.token ?? "");
+  authTokenRef.current = auth?.token ?? "";
+  const lastSessionVerifyRef = useRef<number>(0);
   const [demoRole, setDemoRole] = useState<UserRole>("admin");
 
   const [deviceId, setDeviceId] = useState(() => localStorage.getItem(STORAGE_KEYS.device) || "stm32_01");
@@ -282,7 +282,34 @@ export default function App() {
     danger?: boolean;
   }>({ open: false, action: "start", title: "", description: "" });
 
-  const api = useMemo(() => new BackendApi(apiUrl, auth?.token ?? ""), [apiUrl, auth?.token]);
+  const handleSessionExpired = useCallback((failedToken?: string) => {
+    if (!authTokenRef.current) return;
+    if (failedToken && authTokenRef.current !== failedToken) return;
+    authTokenRef.current = "";
+    try {
+      localStorage.removeItem(STORAGE_KEYS.auth);
+    } catch {
+      // Ignore storage errors
+    }
+    setAuth(null);
+    setLiveMqttMessages([]);
+    setNotice("");
+    setErrorMsg("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.");
+  }, []);
+
+  const api = useMemo(
+    () => new BackendApi(apiUrl, auth?.token ?? "", handleSessionExpired),
+    [apiUrl, auth?.token, handleSessionExpired]
+  );
+
+  useEffect(() => {
+    if (initialSessionExpiredRef.current) {
+      initialSessionExpiredRef.current = false;
+      if (mode === "live") {
+        setErrorMsg("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.");
+      }
+    }
+  }, [mode]);
 
   // Lưu mode & deviceId đang theo dõi vào localStorage
   useEffect(() => {
@@ -392,6 +419,40 @@ export default function App() {
     }, 60);
   }, []);
 
+  const verifySession = useCallback(
+    async (force = false) => {
+      if (mode !== "live") return;
+      const currentToken = auth?.token;
+      if (!currentToken) return;
+      if (isTokenExpired(currentToken)) {
+        handleSessionExpired(currentToken);
+        return;
+      }
+      const now = Date.now();
+      if (!force && now - lastSessionVerifyRef.current < 15_000) return;
+      lastSessionVerifyRef.current = now;
+      try {
+        const me = await api.getMe();
+        if (!me || authTokenRef.current !== currentToken) return;
+        const displayName = me.name || me.username;
+        setAuth((prev) => {
+          if (!prev || prev.token !== currentToken) return prev;
+          if (prev.role === me.role && prev.username === displayName) return prev;
+          const next: AuthSession = { ...prev, username: displayName, role: me.role };
+          try {
+            localStorage.setItem(STORAGE_KEYS.auth, JSON.stringify(next));
+          } catch {
+            // Ignore storage errors
+          }
+          return next;
+        });
+      } catch {
+        // 401 đã được onUnauthorized xử lý; bỏ qua lỗi mạng/5xx để không đăng xuất nhầm khi mất kết nối tạm thời
+      }
+    },
+    [api, auth?.token, handleSessionExpired, mode]
+  );
+
   // Tải dữ liệu REST từ Backend khi ở chế độ Live
   const refreshLive = useCallback(async () => {
     if (mode !== "live") return;
@@ -409,6 +470,7 @@ export default function App() {
           ? api.getMqttMessages(deviceId, 50).catch(() => null)
           : Promise.resolve(null),
         api.getUserHistory(30).catch(() => null),
+        auth?.token ? verifySession(false) : Promise.resolve(),
       ]);
 
       if (devRes && devRes.length > 0) {
@@ -442,11 +504,82 @@ export default function App() {
       if (cfgRes && !configDirtyRef.current && !configSavingRef.current && configVersion === configVersionRef.current) {
         setConfigState((prev) => ({ ...DEFAULT_CONFIG, ...prev, ...cfgRes }));
       }
-      setErrorMsg("");
+      setErrorMsg((prev) => (/hết hạn/i.test(prev) ? prev : ""));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Không kết nối được tới Backend");
     }
-  }, [api, auth?.role, auth?.token, deviceId, mode]);
+  }, [api, auth?.role, auth?.token, deviceId, mode, verifySession]);
+
+  // Xác thực lại phiên khi mở lại/đổi token, hẹn giờ hết hạn JWT và kiểm tra khi quay lại tab
+  useEffect(() => {
+    if (mode !== "live" || !auth?.token) return;
+    const currentToken = auth.token;
+    if (isTokenExpired(currentToken)) {
+      handleSessionExpired(currentToken);
+      return;
+    }
+    void verifySession(true);
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleExpiryTimer = () => {
+      const remaining = getTokenRemainingMs(currentToken);
+      if (remaining === null) return;
+      if (remaining <= 0) {
+        handleSessionExpired(currentToken);
+        return;
+      }
+      const MAX_TIMEOUT_MS = 2_147_483_647;
+      timer = setTimeout(() => {
+        if (isTokenExpired(currentToken)) {
+          handleSessionExpired(currentToken);
+        } else {
+          scheduleExpiryTimer();
+        }
+      }, Math.min(remaining, MAX_TIMEOUT_MS));
+    };
+    scheduleExpiryTimer();
+
+    const checkOnResume = () => {
+      if (document.visibilityState && document.visibilityState !== "visible") return;
+      if (isTokenExpired(currentToken)) {
+        handleSessionExpired(currentToken);
+      } else {
+        void verifySession(false);
+      }
+    };
+    document.addEventListener("visibilitychange", checkOnResume);
+    window.addEventListener("focus", checkOnResume);
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkOnResume);
+      window.removeEventListener("focus", checkOnResume);
+    };
+  }, [apiUrl, auth?.token, handleSessionExpired, mode, verifySession]);
+
+  // Đồng bộ trạng thái đăng nhập / đăng xuất giữa nhiều tab trình duyệt
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== STORAGE_KEYS.auth && e.key !== null) return;
+      if (!e.newValue) {
+        authTokenRef.current = "";
+        setAuth(null);
+        setLiveMqttMessages([]);
+        return;
+      }
+      const { session, expired } = readStoredAuthSession(STORAGE_KEYS.auth);
+      authTokenRef.current = session?.token ?? "";
+      setAuth(session);
+      if (!session) {
+        setLiveMqttMessages([]);
+        if (expired && mode === "live") {
+          setErrorMsg("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.");
+        }
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [mode]);
 
   useEffect(() => {
     if (mode !== "live") {
@@ -1108,8 +1241,10 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    authTokenRef.current = "";
     localStorage.removeItem(STORAGE_KEYS.auth);
     setAuth(null);
+    setLiveMqttMessages([]);
     setNotice("Đã đăng xuất khỏi phiên điều khiển Backend.");
   };
 
@@ -1842,13 +1977,13 @@ export default function App() {
                   <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                   <div className="space-y-1">
                     <div className="font-semibold leading-relaxed">{errorMsg}</div>
-                    {mode === "live" && /Backend|401|kết nối|fetch|HTTP/i.test(errorMsg) && (
+                    {mode === "live" && /Backend|401|kết nối|fetch|HTTP|hết hạn|đăng nhập/i.test(errorMsg) && (
                       <button
                         type="button"
                         onClick={() => setConnectModalOpen(true)}
                         className="underline font-bold text-rose-700"
                       >
-                        Kiểm tra URL / Đăng nhập
+                        {/hết hạn/i.test(errorMsg) ? "Đăng nhập lại" : "Kiểm tra URL / Đăng nhập"}
                       </button>
                     )}
                   </div>

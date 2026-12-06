@@ -4,6 +4,7 @@ import type {
   CommandAction,
   CommandRecord,
   ControlMode,
+  DailyWaterResponse,
   DeviceInfo,
   IrrigationEvent,
   MqttMessageLog,
@@ -112,7 +113,8 @@ export type FirmwareStatus = {
 export class BackendApi {
   constructor(
     private baseUrl: string,
-    private token = ""
+    private token = "",
+    private onUnauthorized?: (failedToken: string) => void
   ) {}
 
   private cleanBase(): string {
@@ -149,9 +151,12 @@ export class BackendApi {
     const base = this.cleanBase();
     if (!base) throw new Error("Chưa cấu hình URL Backend");
 
+    const usedToken = this.token;
+    const normalizedPath = path.replace(/^\/+/, "").split("?")[0];
+
     const headers = new Headers(init?.headers);
-    if (this.token && !headers.has("Authorization")) {
-      headers.set("Authorization", `Bearer ${this.token}`);
+    if (usedToken && !headers.has("Authorization")) {
+      headers.set("Authorization", `Bearer ${usedToken}`);
     }
     if (init?.body && typeof init.body === "string" && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
@@ -162,13 +167,38 @@ export class BackendApi {
       headers,
     });
     const text = await res.text();
-    const json = text ? (JSON.parse(text) as T & { detail?: string; error?: string }) : ({} as T);
+    let json = {} as T & { detail?: string; error?: string };
+    if (text) {
+      try {
+        json = JSON.parse(text) as T & { detail?: string; error?: string };
+      } catch {
+        if (res.ok) throw new Error("Phản hồi từ Backend không phải JSON hợp lệ.");
+      }
+    }
 
     if (!res.ok) {
-      const msg = (json as { detail?: string; error?: string }).detail || (json as { error?: string }).error || `HTTP ${res.status}`;
+      if (res.status === 401 && usedToken && normalizedPath !== "login") {
+        this.onUnauthorized?.(usedToken);
+      }
+      const msg =
+        (json as { detail?: string; error?: string }).detail ||
+        (json as { error?: string }).error ||
+        `HTTP ${res.status}`;
       throw new Error(msg);
     }
     return json;
+  }
+
+  /** GET /users/me -> kiểm tra token hiện tại và đồng bộ tên/bậc tài khoản */
+  async getMe(): Promise<{ username: string; name: string; role: UserRole } | null> {
+    const data = await this.request<Record<string, unknown>>("users/me", { cache: "no-store" });
+    if (!data || Array.isArray(data) || typeof data !== "object" || typeof data.role !== "string") {
+      return null;
+    }
+    const username = typeof data.username === "string" ? data.username : "";
+    const name = typeof data.name === "string" ? data.name : username;
+    if (!username && !name) return null;
+    return { username, name, role: normalizeRole(data.role) };
   }
 
   /** GET /health -> { status, mqtt_connected } */
@@ -294,6 +324,13 @@ export class BackendApi {
     return list.map((item) => normalizeTelemetry(item, deviceId));
   }
 
+  /** GET /devices/{id}/daily-water?days=7 -> tổng hợp lượng nước theo ngày cho 3 hàng */
+  async getDailyWater(deviceId: string, days = 7): Promise<DailyWaterResponse> {
+    return this.request<DailyWaterResponse>(
+      `devices/${encodeURIComponent(deviceId)}/daily-water?days=${encodeURIComponent(String(days))}`
+    );
+  }
+
   /** GET /devices/{id}/events?limit=50 -> nhật ký tưới & sự kiện */
   async getEvents(deviceId: string, limit = 50): Promise<IrrigationEvent[]> {
     const data = await this.request<{ events?: IrrigationEvent[] } | IrrigationEvent[]>(
@@ -411,12 +448,17 @@ export class BackendApi {
   async downloadBackupBlob(filename: string): Promise<Blob> {
     const cleanBase = this.baseUrl.replace(/\/+$/, "");
     const url = `${cleanBase}/backups/${encodeURIComponent(filename)}?v=${Date.now()}`;
+    const usedToken = this.token;
     const headers: Record<string, string> = {};
-    if (this.token) {
-      headers["Authorization"] = `Bearer ${this.token}`;
+    if (usedToken) {
+      headers["Authorization"] = `Bearer ${usedToken}`;
     }
     const res = await fetch(url, { headers, cache: "no-store" });
     if (!res.ok) {
+      if (res.status === 401 && usedToken) {
+        this.onUnauthorized?.(usedToken);
+        throw new Error("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.");
+      }
       throw new Error(`Không tải được file CSV (HTTP ${res.status}).`);
     }
     return res.blob();

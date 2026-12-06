@@ -17,8 +17,10 @@ import {
   Gauge,
   Sparkles,
   SlidersHorizontal,
+  BarChart3,
+  Calendar,
 } from "lucide-react";
-import type { SystemConfig, TelemetrySample } from "../types";
+import type { DailyWaterDay, SystemConfig, TelemetrySample } from "../types";
 import { formatRowName } from "../types";
 import { useThemeLanguage } from "../context/ThemeLanguageContext";
 import type { BackendApi } from "../services/api";
@@ -55,6 +57,14 @@ export default function DetailedChartModal({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [showTable, setShowTable] = useState(false);
+
+  // Chế độ xem theo ngày cho tab Nước theo hàng (L)
+  const [waterViewMode, setWaterViewMode] = useState<"intraday" | "daily">("intraday");
+  const [dailyDays, setDailyDays] = useState<3 | 7 | 14 | 30>(7);
+  const [dailyWaterDays, setDailyWaterDays] = useState<DailyWaterDay[] | null>(null);
+  const [loadingDailyWater, setLoadingDailyWater] = useState(false);
+  const [dailyWaterFallback, setDailyWaterFallback] = useState(false);
+  const [hoverDayIdx, setHoverDayIdx] = useState<number | null>(null);
 
   // Khi thay đổi timeRange, nếu là khoảng thời gian (1h, 3h, 6h, 12h, 24h) và có api -> fetch lịch sử từ backend
   useEffect(() => {
@@ -96,6 +106,43 @@ export default function DetailedChartModal({
       cancelled = true;
     };
   }, [open, timeRange, deviceId, api]);
+
+  // Khi ở tab Nước theo hàng & chế độ So sánh các ngày -> fetch dữ liệu tổng hợp theo ngày từ backend
+  useEffect(() => {
+    if (!open || metric !== "water" || waterViewMode !== "daily") return;
+    if (!api) {
+      setDailyWaterDays(null);
+      setDailyWaterFallback(true);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingDailyWater(true);
+    api
+      .getDailyWater(deviceId, dailyDays)
+      .then((res) => {
+        if (!cancelled) {
+          setDailyWaterDays(Array.isArray(res.days) ? res.days : []);
+          setDailyWaterFallback(false);
+        }
+      })
+      .catch((err) => {
+        console.warn("Lỗi tải dữ liệu nước theo ngày:", err);
+        if (!cancelled) {
+          setDailyWaterDays(null);
+          setDailyWaterFallback(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingDailyWater(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, metric, waterViewMode, dailyDays, deviceId, api]);
 
   // Visibility toggles cho các đường dữ liệu
   const [seriesToggles, setSeriesToggles] = useState<Record<string, boolean>>({
@@ -271,6 +318,83 @@ export default function DetailedChartModal({
     };
   }, [points]);
 
+  // Tổng hợp lượng nước theo ngày (ưu tiên dữ liệu backend; fallback từ activeSamples khi offline/demo)
+  const resolvedDailyDays = useMemo<DailyWaterDay[]>(() => {
+    if (dailyWaterDays !== null) {
+      return dailyWaterDays;
+    }
+    const dayMap = new Map<
+      string,
+      { acc: [number, number, number]; prev: [number, number, number]; samples: number; reset: boolean }
+    >();
+    let lastSeen: [number, number, number] | null = null;
+
+    for (const p of allPoints) {
+      const d = new Date(p.ms || Date.now());
+      const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const vals: [number, number, number] = [p.r1, p.r2, p.r3];
+      const existing = dayMap.get(dateStr);
+      if (!existing) {
+        const acc: [number, number, number] = [0, 0, 0];
+        for (let i = 0; i < 3; i++) {
+          if (lastSeen && vals[i] > 0 && Math.abs(vals[i] - lastSeen[i]) <= 0.005) {
+            acc[i] = 0;
+          } else {
+            acc[i] = vals[i];
+          }
+        }
+        dayMap.set(dateStr, { acc, prev: [...vals] as [number, number, number], samples: 1, reset: false });
+      } else {
+        for (let i = 0; i < 3; i++) {
+          if (vals[i] >= existing.prev[i]) {
+            existing.acc[i] += vals[i] - existing.prev[i];
+          } else if (vals[i] < existing.prev[i] - 0.01) {
+            existing.acc[i] += vals[i];
+            existing.reset = true;
+          }
+          existing.prev[i] = vals[i];
+        }
+        existing.samples += 1;
+      }
+      lastSeen = [...(dayMap.get(dateStr)?.prev ?? vals)] as [number, number, number];
+    }
+
+    return Array.from(dayMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, st]) => ({
+        date,
+        row_a_l: Number(st.acc[0].toFixed(2)),
+        row_b_l: Number(st.acc[1].toFixed(2)),
+        row_c_l: Number(st.acc[2].toFixed(2)),
+        total_l: Number((st.acc[0] + st.acc[1] + st.acc[2]).toFixed(2)),
+        samples: st.samples,
+        reset_detected: st.reset,
+      }));
+  }, [dailyWaterDays, allPoints]);
+
+  const dailySummary = useMemo(() => {
+    const totalA = resolvedDailyDays.reduce((s, d) => s + d.row_a_l, 0);
+    const totalB = resolvedDailyDays.reduce((s, d) => s + d.row_b_l, 0);
+    const totalC = resolvedDailyDays.reduce((s, d) => s + d.row_c_l, 0);
+    const totalAll = resolvedDailyDays.reduce((s, d) => s + d.total_l, 0);
+    return {
+      totalA: Number(totalA.toFixed(2)),
+      totalB: Number(totalB.toFixed(2)),
+      totalC: Number(totalC.toFixed(2)),
+      totalAll: Number(totalAll.toFixed(2)),
+      dayCount: resolvedDailyDays.length,
+    };
+  }, [resolvedDailyDays]);
+
+  const formatDiffVsRowA = (rowA: number, rowX: number): { label: string; isSaving: boolean } | null => {
+    if (rowA <= 0) return null;
+    const pct = ((rowA - rowX) / rowA) * 100;
+    if (pct >= 0) {
+      return { label: `Tiết kiệm ${pct.toFixed(1)}%`, isSaving: true };
+    }
+    return { label: `Nhiều hơn ${Math.abs(pct).toFixed(1)}%`, isSaving: false };
+  };
+
   // Tọa độ và Thang đo SVG
   const width = 960;
   const height = 340;
@@ -351,6 +475,42 @@ export default function DetailedChartModal({
 
   // Xuất file CSV dữ liệu đang xem
   const handleExportCsv = () => {
+    if (metric === "water" && waterViewMode === "daily") {
+      const headers = [
+        "Ngày",
+        "Hàng A (L)",
+        "Hàng B (L)",
+        "Hàng B so với A",
+        "Hàng C (L)",
+        "Hàng C so với A",
+        "Tổng Nước (L)",
+        "Số mẫu",
+      ];
+      const rows = resolvedDailyDays.map((d) => {
+        const diffB = formatDiffVsRowA(d.row_a_l, d.row_b_l)?.label ?? "—";
+        const diffC = formatDiffVsRowA(d.row_a_l, d.row_c_l)?.label ?? "—";
+        return [
+          d.date,
+          d.row_a_l.toFixed(2),
+          d.row_b_l.toFixed(2),
+          `"${diffB}"`,
+          d.row_c_l.toFixed(2),
+          `"${diffC}"`,
+          d.total_l.toFixed(2),
+          String(d.samples),
+        ];
+      });
+      const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
+      const blob = new Blob(["\uFEFF" + csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `nuoc_tuoi_theo_ngay_${deviceId}_${dailyDays}ngay_${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
     const headers = [
       "Thời gian",
       "Nhiệt độ (°C)",
@@ -452,8 +612,16 @@ export default function DetailedChartModal({
                   {metric === "pump" && "Chi tiết Chu kỳ Bơm, Van & Thiết bị"}
                 </h2>
                 <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
-                  {loadingHistory && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping inline-block" />}
-                  {loadingHistory ? "Đang tải lịch sử..." : `${points.length} điểm dữ liệu`}
+                  {(loadingHistory || (metric === "water" && waterViewMode === "daily" && loadingDailyWater)) && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping inline-block" />
+                  )}
+                  {metric === "water" && waterViewMode === "daily"
+                    ? loadingDailyWater
+                      ? "Đang tải theo ngày..."
+                      : `${resolvedDailyDays.length} ngày có dữ liệu`
+                    : loadingHistory
+                      ? "Đang tải lịch sử..."
+                      : `${points.length} điểm dữ liệu`}
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -466,7 +634,7 @@ export default function DetailedChartModal({
             <button
               type="button"
               onClick={handleExportCsv}
-              disabled={points.length === 0}
+              disabled={metric === "water" && waterViewMode === "daily" ? resolvedDailyDays.length === 0 : points.length === 0}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-colors shadow-xs"
               title="Xuất bảng dữ liệu hiện tại ra file CSV"
             >
@@ -532,34 +700,93 @@ export default function DetailedChartModal({
             })}
           </div>
 
-          {/* BỘ LỌC THỜI GIAN */}
-          <div className="flex items-center gap-1 text-[11px] font-bold">
-            <span className="text-slate-400 dark:text-slate-500 mr-1 hidden sm:inline flex items-center gap-1">
-              <Clock className="w-3 h-3" /> Khoảng thời gian:
-            </span>
-            {(
-              [
-                { id: "1h", label: "1 Giờ" },
-                { id: "3h", label: "3 Giờ" },
-                { id: "6h", label: "6 Giờ" },
-                { id: "12h", label: "12 Giờ" },
-                { id: "24h", label: "24 Giờ" },
-                { id: "all", label: "Toàn bộ" },
-              ] as const
-            ).map((rng) => (
-              <button
-                key={rng.id}
-                type="button"
-                onClick={() => setTimeRange(rng.id)}
-                className={`px-2.5 py-1 rounded-lg transition-colors ${
-                  timeRange === rng.id
-                    ? "bg-emerald-600 text-white font-extrabold shadow-xs"
-                    : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700"
-                }`}
-              >
-                {rng.label}
-              </button>
-            ))}
+          {/* BỘ LỌC THỜI GIAN + CHẾ ĐỘ XEM THEO NGÀY */}
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+            {metric === "water" && (
+              <div className="inline-flex rounded-lg bg-white dark:bg-slate-900 p-0.5 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWaterViewMode("intraday");
+                    setHoverDayIdx(null);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition-colors ${
+                    waterViewMode === "intraday"
+                      ? "bg-sky-600 text-white font-extrabold shadow-xs"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  <TrendingUp className="w-3 h-3" />
+                  Trong ngày
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWaterViewMode("daily");
+                    setHoverIdx(null);
+                  }}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md transition-colors ${
+                    waterViewMode === "daily"
+                      ? "bg-sky-600 text-white font-extrabold shadow-xs"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  }`}
+                >
+                  <BarChart3 className="w-3 h-3" />
+                  So sánh các ngày
+                </button>
+              </div>
+            )}
+
+            {metric === "water" && waterViewMode === "daily" ? (
+              <div className="flex items-center gap-1">
+                <span className="text-slate-400 dark:text-slate-500 mr-1 hidden sm:inline-flex items-center gap-1">
+                  <Calendar className="w-3 h-3" /> Số ngày:
+                </span>
+                {([3, 7, 14, 30] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setDailyDays(d)}
+                    className={`px-2.5 py-1 rounded-lg transition-colors ${
+                      dailyDays === d
+                        ? "bg-emerald-600 text-white font-extrabold shadow-xs"
+                        : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700"
+                    }`}
+                  >
+                    {d} Ngày
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1">
+                <span className="text-slate-400 dark:text-slate-500 mr-1 hidden sm:inline flex items-center gap-1">
+                  <Clock className="w-3 h-3" /> Khoảng thời gian:
+                </span>
+                {(
+                  [
+                    { id: "1h", label: "1 Giờ" },
+                    { id: "3h", label: "3 Giờ" },
+                    { id: "6h", label: "6 Giờ" },
+                    { id: "12h", label: "12 Giờ" },
+                    { id: "24h", label: "24 Giờ" },
+                    { id: "all", label: "Toàn bộ" },
+                  ] as const
+                ).map((rng) => (
+                  <button
+                    key={rng.id}
+                    type="button"
+                    onClick={() => setTimeRange(rng.id)}
+                    className={`px-2.5 py-1 rounded-lg transition-colors ${
+                      timeRange === rng.id
+                        ? "bg-emerald-600 text-white font-extrabold shadow-xs"
+                        : "bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-slate-700"
+                    }`}
+                  >
+                    {rng.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -697,7 +924,7 @@ export default function DetailedChartModal({
               </>
             )}
 
-            {metric === "water" && (
+            {metric === "water" && waterViewMode === "intraday" && (
               <>
                 <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/60">
                   <div className="text-[11px] font-bold text-amber-800 dark:text-amber-300">Hàng A (Hẹn giờ)</div>
@@ -708,13 +935,21 @@ export default function DetailedChartModal({
                 </div>
 
                 <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60">
-                  <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
+                  <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-1">
                     <span>Hàng B (Độ ẩm đất)</span>
-                    {stats.r1.latest > 0 && (
-                      <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                        Tiết kiệm {(((stats.r1.latest - stats.r2.latest) / stats.r1.latest) * 100).toFixed(1)}%
-                      </span>
-                    )}
+                    {(() => {
+                      const diff = formatDiffVsRowA(stats.r1.latest, stats.r2.latest);
+                      if (!diff) return null;
+                      return (
+                        <span
+                          className={`text-[10px] font-bold ${
+                            diff.isSaving ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                          }`}
+                        >
+                          {diff.label}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="text-xl sm:text-2xl font-black text-emerald-700 dark:text-emerald-400 mt-1">
                     {stats.r2.latest.toFixed(2)} Lít
@@ -723,13 +958,21 @@ export default function DetailedChartModal({
                 </div>
 
                 <div className="p-3 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-900/60">
-                  <div className="text-[11px] font-bold text-sky-800 dark:text-sky-300 flex items-center justify-between">
+                  <div className="text-[11px] font-bold text-sky-800 dark:text-sky-300 flex items-center justify-between gap-1">
                     <span>Hàng C (Đa cảm biến)</span>
-                    {stats.r1.latest > 0 && (
-                      <span className="text-[10px] font-bold text-sky-600 dark:text-sky-400">
-                        Tiết kiệm {(((stats.r1.latest - stats.r3.latest) / stats.r1.latest) * 100).toFixed(1)}%
-                      </span>
-                    )}
+                    {(() => {
+                      const diff = formatDiffVsRowA(stats.r1.latest, stats.r3.latest);
+                      if (!diff) return null;
+                      return (
+                        <span
+                          className={`text-[10px] font-bold ${
+                            diff.isSaving ? "text-sky-600 dark:text-sky-400" : "text-amber-600 dark:text-amber-400"
+                          }`}
+                        >
+                          {diff.label}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="text-xl sm:text-2xl font-black text-sky-700 dark:text-sky-400 mt-1">
                     {stats.r3.latest.toFixed(2)} Lít
@@ -743,6 +986,80 @@ export default function DetailedChartModal({
                     {stats.totalWater.latest.toFixed(2)} Lít
                   </div>
                   <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">Tích lũy từ đầu ngày hôm nay</div>
+                </div>
+              </>
+            )}
+
+            {metric === "water" && waterViewMode === "daily" && (
+              <>
+                <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/60">
+                  <div className="text-[11px] font-bold text-amber-800 dark:text-amber-300">Tổng Hàng A ({dailySummary.dayCount} ngày)</div>
+                  <div className="text-xl sm:text-2xl font-black text-amber-700 dark:text-amber-400 mt-1">
+                    {dailySummary.totalA.toFixed(2)} Lít
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                    TB {dailySummary.dayCount > 0 ? (dailySummary.totalA / dailySummary.dayCount).toFixed(2) : "0.00"} L/ngày • Đối chứng hẹn giờ
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60">
+                  <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-1">
+                    <span>Tổng Hàng B</span>
+                    {(() => {
+                      const diff = formatDiffVsRowA(dailySummary.totalA, dailySummary.totalB);
+                      if (!diff) return null;
+                      return (
+                        <span
+                          className={`text-[10px] font-bold ${
+                            diff.isSaving ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+                          }`}
+                        >
+                          {diff.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
+                  <div className="text-xl sm:text-2xl font-black text-emerald-700 dark:text-emerald-400 mt-1">
+                    {dailySummary.totalB.toFixed(2)} Lít
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                    TB {dailySummary.dayCount > 0 ? (dailySummary.totalB / dailySummary.dayCount).toFixed(2) : "0.00"} L/ngày • Cảm biến độ ẩm
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/80 dark:border-sky-900/60">
+                  <div className="text-[11px] font-bold text-sky-800 dark:text-sky-300 flex items-center justify-between gap-1">
+                    <span>Tổng Hàng C</span>
+                    {(() => {
+                      const diff = formatDiffVsRowA(dailySummary.totalA, dailySummary.totalC);
+                      if (!diff) return null;
+                      return (
+                        <span
+                          className={`text-[10px] font-bold ${
+                            diff.isSaving ? "text-sky-600 dark:text-sky-400" : "text-amber-600 dark:text-amber-400"
+                          }`}
+                        >
+                          {diff.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
+                  <div className="text-xl sm:text-2xl font-black text-sky-700 dark:text-sky-400 mt-1">
+                    {dailySummary.totalC.toFixed(2)} Lít
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                    TB {dailySummary.dayCount > 0 ? (dailySummary.totalC / dailySummary.dayCount).toFixed(2) : "0.00"} L/ngày • Đa cảm biến VPD
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/60">
+                  <div className="text-[11px] font-bold text-blue-800 dark:text-blue-300">Tổng 3 hàng ({dailySummary.dayCount} ngày)</div>
+                  <div className="text-xl sm:text-2xl font-black text-blue-700 dark:text-blue-400 mt-1">
+                    {dailySummary.totalAll.toFixed(2)} Lít
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                    TB {dailySummary.dayCount > 0 ? (dailySummary.totalAll / dailySummary.dayCount).toFixed(2) : "0.00"} L/ngày
+                  </div>
                 </div>
               </>
             )}
@@ -815,7 +1132,202 @@ export default function DetailedChartModal({
 
           {/* KHUNG BIỂU ĐỒ SVG CHÍNH */}
           <div className="relative rounded-2xl bg-white dark:bg-slate-950 border border-slate-200/90 dark:border-slate-800 p-3 sm:p-4 shadow-inner">
-            {points.length === 0 ? (
+            {metric === "water" && waterViewMode === "daily" ? (
+              resolvedDailyDays.length === 0 ? (
+                <div className="h-72 flex flex-col items-center justify-center text-sm text-slate-400 gap-2">
+                  <BarChart3 className="w-8 h-8 text-slate-300 animate-pulse" />
+                  <span>{loadingDailyWater ? "Đang tổng hợp dữ liệu nước theo ngày..." : "Chưa có dữ liệu tưới theo ngày."}</span>
+                </div>
+              ) : (
+                (() => {
+                  const activeBars = [
+                    seriesToggles.r1 ? { key: "a" as const, label: "Hàng A", color: "#d97706", getter: (d: DailyWaterDay) => d.row_a_l } : null,
+                    seriesToggles.r2 ? { key: "b" as const, label: "Hàng B", color: "#059669", getter: (d: DailyWaterDay) => d.row_b_l } : null,
+                    seriesToggles.r3 ? { key: "c" as const, label: "Hàng C", color: "#0284c7", getter: (d: DailyWaterDay) => d.row_c_l } : null,
+                  ].filter((b): b is NonNullable<typeof b> => b !== null);
+
+                  const maxBarVal = Math.max(
+                    ...resolvedDailyDays.flatMap((d) =>
+                      activeBars.length > 0 ? activeBars.map((b) => b.getter(d)) : [d.total_l]
+                    ),
+                    0.5
+                  );
+                  const maxDailyY = Math.max(1, Math.ceil(maxBarVal * 1.25));
+                  const dailyTicks = [0, maxDailyY * 0.25, maxDailyY * 0.5, maxDailyY * 0.75, maxDailyY];
+                  const plotW = width - left - right;
+                  const plotH = height - top - bottom;
+                  const yBar = (v: number) => top + ((maxDailyY - Math.max(0, Math.min(maxDailyY, v))) * plotH) / maxDailyY;
+                  const slotW = plotW / Math.max(resolvedDailyDays.length, 1);
+                  const barCount = Math.max(1, activeBars.length);
+                  const barGap = 4;
+                  const barW = Math.min(34, Math.max(8, (slotW * 0.72 - barGap * (barCount - 1)) / barCount));
+                  const groupW = barW * barCount + barGap * (barCount - 1);
+                  const hoveredDay = hoverDayIdx !== null && resolvedDailyDays[hoverDayIdx] ? resolvedDailyDays[hoverDayIdx] : null;
+
+                  return (
+                    <>
+                      <div className="w-full overflow-x-auto">
+                        <svg
+                          viewBox={`0 0 ${width} ${height}`}
+                          className="w-full h-auto min-w-[680px] select-none"
+                          onMouseLeave={() => setHoverDayIdx(null)}
+                        >
+                          {dailyTicks.map((tick, idx) => (
+                            <g key={`dy-${idx}`}>
+                              <line
+                                x1={left}
+                                y1={yBar(tick)}
+                                x2={width - right}
+                                y2={yBar(tick)}
+                                stroke={isDark ? "#334155" : "#e2e8f0"}
+                                strokeDasharray="3 4"
+                              />
+                              <text
+                                x={left - 8}
+                                y={yBar(tick) + 3.5}
+                                textAnchor="end"
+                                className="fill-slate-400 dark:fill-slate-500 text-[11px] tabular-nums font-mono"
+                              >
+                                {tick.toFixed(1)}
+                              </text>
+                            </g>
+                          ))}
+
+                          {resolvedDailyDays.map((day, i) => {
+                            const slotX = left + i * slotW;
+                            const centerX = slotX + slotW / 2;
+                            const groupStartX = centerX - groupW / 2;
+                            const isHovered = hoverDayIdx === i;
+                            const [, mm, dd] = day.date.split("-");
+                            const dateLabel = dd && mm ? `${dd}/${mm}` : day.date;
+                            const maxDayBarY =
+                              activeBars.length > 0
+                                ? Math.min(...activeBars.map((b) => yBar(b.getter(day))))
+                                : height - bottom;
+
+                            return (
+                              <g
+                                key={day.date}
+                                className="cursor-pointer"
+                                onMouseEnter={() => setHoverDayIdx(i)}
+                                onClick={() => setHoverDayIdx(i)}
+                              >
+                                <rect
+                                  x={slotX + 2}
+                                  y={top}
+                                  width={Math.max(4, slotW - 4)}
+                                  height={plotH}
+                                  rx={8}
+                                  fill={isHovered ? (isDark ? "#1e293b" : "#f1f5f9") : "transparent"}
+                                  opacity={isHovered ? 0.75 : 0}
+                                />
+
+                                {activeBars.map((b, bIdx) => {
+                                  const val = b.getter(day);
+                                  const bx = groupStartX + bIdx * (barW + barGap);
+                                  const by = yBar(val);
+                                  const bh = Math.max(val > 0 ? 3 : 0, height - bottom - by);
+                                  return (
+                                    <g key={b.key}>
+                                      <rect
+                                        x={bx}
+                                        y={by}
+                                        width={barW}
+                                        height={bh}
+                                        rx={4}
+                                        fill={b.color}
+                                        opacity={isHovered ? 1 : 0.88}
+                                      />
+                                      {resolvedDailyDays.length <= 10 && val > 0 && (
+                                        <text
+                                          x={bx + barW / 2}
+                                          y={Math.max(top + 10, by - 4)}
+                                          textAnchor="middle"
+                                          className="fill-slate-600 dark:fill-slate-300 text-[9px] font-bold tabular-nums font-mono"
+                                        >
+                                          {val.toFixed(2)}
+                                        </text>
+                                      )}
+                                    </g>
+                                  );
+                                })}
+
+                                {seriesToggles.total && resolvedDailyDays.length <= 12 && (
+                                  <text
+                                    x={centerX}
+                                    y={Math.max(top + 11, maxDayBarY - 16)}
+                                    textAnchor="middle"
+                                    className="fill-blue-600 dark:fill-blue-400 text-[9px] font-extrabold tabular-nums"
+                                  >
+                                    Σ {day.total_l.toFixed(2)}L
+                                  </text>
+                                )}
+
+                                <text
+                                  x={centerX}
+                                  y={height - 8}
+                                  textAnchor="middle"
+                                  className={`text-[10px] tabular-nums font-mono font-semibold ${
+                                    isHovered ? "fill-sky-600 dark:fill-sky-400 font-extrabold" : "fill-slate-400 dark:fill-slate-500"
+                                  }`}
+                                >
+                                  {dateLabel}{day.reset_detected ? "*" : ""}
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </svg>
+                      </div>
+
+                      {hoveredDay && (
+                        <div className="mt-3 p-3 rounded-xl bg-slate-900 text-white dark:bg-slate-800 dark:border dark:border-slate-700 shadow-xl flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="p-1.5 rounded-lg bg-slate-800 dark:bg-slate-700 text-sky-400 font-bold font-mono">
+                              <Calendar className="w-3.5 h-3.5 inline mr-1" />
+                              {hoveredDay.date.split("-").reverse().join("/")}
+                            </span>
+                            {hoveredDay.reset_detected && (
+                              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30">
+                                Có reset bộ đếm trong ngày
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-semibold tabular-nums">
+                            <span className="text-amber-400">
+                              Hàng A: <strong className="text-white">{hoveredDay.row_a_l.toFixed(2)} L</strong>
+                            </span>
+                            <span className="text-emerald-400">
+                              Hàng B: <strong className="text-white">{hoveredDay.row_b_l.toFixed(2)} L</strong>
+                              {(() => {
+                                const diff = formatDiffVsRowA(hoveredDay.row_a_l, hoveredDay.row_b_l);
+                                return diff ? <span className="text-[10px] text-slate-300 ml-1">({diff.label})</span> : null;
+                              })()}
+                            </span>
+                            <span className="text-sky-400">
+                              Hàng C: <strong className="text-white">{hoveredDay.row_c_l.toFixed(2)} L</strong>
+                              {(() => {
+                                const diff = formatDiffVsRowA(hoveredDay.row_a_l, hoveredDay.row_c_l);
+                                return diff ? <span className="text-[10px] text-slate-300 ml-1">({diff.label})</span> : null;
+                              })()}
+                            </span>
+                            <span className="text-blue-400">
+                              Tổng ngày: <strong className="text-white">{hoveredDay.total_l.toFixed(2)} L</strong>
+                            </span>
+                          </div>
+                        </div>
+                      )}
+
+                      {dailyWaterFallback && resolvedDailyDays.length <= 1 && (
+                        <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          Đang hiển thị từ bộ nhớ tạm trên trình duyệt. Kết nối Backend VPS để xem đầy đủ lịch sử nhiều ngày.
+                        </p>
+                      )}
+                    </>
+                  );
+                })()
+              )
+            ) : points.length === 0 ? (
               <div className="h-72 flex flex-col items-center justify-center text-sm text-slate-400 gap-2">
                 <Clock className="w-8 h-8 text-slate-300 animate-pulse" />
                 <span>Không có dữ liệu trong khoảng thời gian đã chọn.</span>
@@ -1611,7 +2123,55 @@ export default function DetailedChartModal({
           </div>
 
           {/* BẢNG DỮ LIỆU SỐ LIỆU CHI TIẾT (KHI BẬT) */}
-          {showTable && (
+          {showTable && metric === "water" && waterViewMode === "daily" && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 flex items-center justify-between text-xs font-bold">
+                <span>Bảng so sánh lượng nước {resolvedDailyDays.length} ngày</span>
+                <span className="text-slate-500 dark:text-slate-400 font-normal">Sắp xếp theo ngày mới nhất</span>
+              </div>
+              <div className="max-h-60 overflow-y-auto text-xs">
+                <table className="w-full text-left border-collapse tabular-nums">
+                  <thead className="bg-slate-50 dark:bg-slate-850 sticky top-0 text-[11px] font-bold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="p-2">Ngày</th>
+                      <th className="p-2 text-amber-600">Hàng A (L)</th>
+                      <th className="p-2 text-emerald-600">Hàng B (L)</th>
+                      <th className="p-2">B so với A</th>
+                      <th className="p-2 text-sky-600">Hàng C (L)</th>
+                      <th className="p-2">C so với A</th>
+                      <th className="p-2 text-blue-600 font-bold">Tổng (L)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                    {[...resolvedDailyDays].reverse().map((d) => {
+                      const diffB = formatDiffVsRowA(d.row_a_l, d.row_b_l);
+                      const diffC = formatDiffVsRowA(d.row_a_l, d.row_c_l);
+                      return (
+                        <tr key={d.date} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                          <td className="p-2 font-mono text-slate-600 dark:text-slate-300">
+                            {d.date.split("-").reverse().join("/")}
+                            {d.reset_detected ? " *" : ""}
+                          </td>
+                          <td className="p-2 font-semibold text-amber-700 dark:text-amber-400">{d.row_a_l.toFixed(2)}</td>
+                          <td className="p-2 font-semibold text-emerald-700 dark:text-emerald-400">{d.row_b_l.toFixed(2)}</td>
+                          <td className={`p-2 font-semibold ${diffB ? (diffB.isSaving ? "text-emerald-600" : "text-amber-600") : "text-slate-400"}`}>
+                            {diffB ? diffB.label : "—"}
+                          </td>
+                          <td className="p-2 font-semibold text-sky-700 dark:text-sky-400">{d.row_c_l.toFixed(2)}</td>
+                          <td className={`p-2 font-semibold ${diffC ? (diffC.isSaving ? "text-sky-600" : "text-amber-600") : "text-slate-400"}`}>
+                            {diffC ? diffC.label : "—"}
+                          </td>
+                          <td className="p-2 font-black text-blue-700 dark:text-blue-400">{d.total_l.toFixed(2)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {showTable && !(metric === "water" && waterViewMode === "daily") && (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
               <div className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 flex items-center justify-between text-xs font-bold">
                 <span>Bảng dữ liệu {points.length} mốc ghi nhận</span>

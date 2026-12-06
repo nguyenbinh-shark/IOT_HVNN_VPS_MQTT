@@ -521,6 +521,16 @@ def get_device_history(
     return {"device_id": device_id, "samples": samples}
 
 
+@router.get("/devices/{device_id}/daily-water")
+def get_device_daily_water(
+    device_id: str,
+    days: int = 7,
+    db: Session = Depends(get_db),
+):
+    from daily_water import get_daily_water_summary
+    return get_daily_water_summary(db, device_id, days=days)
+
+
 @router.get("/devices/{device_id}/events")
 def get_device_events(device_id: str, limit: int = 50, db: Session = Depends(get_db)):
     evs = (
@@ -763,12 +773,58 @@ def push_config(
 # =================== ALERTS, HISTORY, SCHEDULES ===================
 
 
+def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    return dt.isoformat() + ("Z" if dt.tzinfo is None else "")
+
+
 @router.get("/alerts")
 def get_alerts(device_id: Optional[str] = None, limit: int = 50, db: Session = Depends(get_db)):
     q = db.query(Alert)
+    max_limit = min(limit, 200)
     if device_id:
         q = q.filter(Alert.device_id == device_id)
-    return q.order_by(desc(Alert.timestamp)).limit(min(limit, 200)).all()
+        last_cleared = (
+            db.query(EventLog.received_at)
+            .filter(EventLog.device_id == device_id, EventLog.type == "fault_cleared")
+            .order_by(desc(EventLog.id))
+            .first()
+        )
+        if last_cleared and last_cleared[0] is not None:
+            q = q.filter(Alert.timestamp > last_cleared[0])
+        alerts = q.order_by(desc(Alert.timestamp)).limit(max_limit).all()
+    else:
+        cleared_rows = (
+            db.query(EventLog.device_id, EventLog.received_at)
+            .filter(EventLog.type == "fault_cleared")
+            .order_by(desc(EventLog.id))
+            .all()
+        )
+        cleared_map = {}
+        for dev_id, ts in cleared_rows:
+            if dev_id not in cleared_map and ts is not None:
+                cleared_map[dev_id] = ts
+        all_alerts = q.order_by(desc(Alert.timestamp)).all()
+        alerts = []
+        for a in all_alerts:
+            cutoff = cleared_map.get(a.device_id)
+            if cutoff is not None and a.timestamp is not None and a.timestamp <= cutoff:
+                continue
+            alerts.append(a)
+            if len(alerts) >= max_limit:
+                break
+    return [
+        {
+            "id": a.id,
+            "device_id": a.device_id,
+            "sensor_data_id": a.sensor_data_id,
+            "type": a.type,
+            "message": a.message,
+            "timestamp": _iso_utc(a.timestamp),
+        }
+        for a in alerts
+    ]
 
 
 @router.get("/history")
